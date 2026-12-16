@@ -88,19 +88,39 @@ its user; Kova supports it by labelling every tool with MCP's `readOnlyHint` and
 `destructiveHint`. Kova's own job is the boundary: which agent can reach which of the
 user's accounts, with credentials no agent ever sees, and an audit trail.
 
-## Connecting agents
+## Connecting agents (Kova as an OAuth 2.1 server)
+
+Clients that implement the MCP authorization spec (Claude Duet, OpenAI Dots, Meta Muse,
+…) sign in by themselves:
+
+1. The client calls `/mcp`, gets `401` + `WWW-Authenticate: Bearer resource_metadata=…`,
+   reads the protected-resource metadata, then Kova's authorization-server metadata.
+2. It registers itself (RFC 7591 dynamic client registration). Registration is open, as
+   the spec expects, but redirect URIs must be HTTPS or loopback, and the client's name is
+   shown on the consent screen as *self-declared*, next to the host it redirects to.
+3. `/authorize` (PKCE S256 required; a `resource` other than Kova's own `/mcp` is refused)
+   parks the request for 10 minutes and sends the browser to `/oauth/consent`.
+4. The user signs in with their Kova email and password (Argon2id, throttled per email and
+   per address, same work for unknown accounts). A cookie whose hash is stored on the request
+   means only the browser that signed in can approve; every form carries a CSRF token.
+5. The user picks **which agent** this client is (new or existing) and which connected
+   services it may use. Approving issues a 256-bit, single-use, 5-minute code.
+6. `/token` exchanges the code (verifier checked) for a **1-hour access token** (an ordinary
+   `kova_at_` agent token) and a **30-day refresh token** (`kova_rt_`). Refresh tokens rotate
+   on every use; presenting a used one, or replaying a code, revokes the whole sign-in.
+7. `/revoke` and `kova agent disable` end a sign-in immediately.
+
+Because every OAuth token is an agent token underneath, grants, filtering, audit and
+revocation work exactly as for static tokens.
 
 | Client        | How it connects                                                                 |
 |---------------|----------------------------------------------------------------------------------|
-| Claude Duet   | Remote MCP connector → Kova URL → OAuth 2.1 (PKCE + dynamic client registration). |
-| OpenAI Dots   | Same as Duet.                                                                    |
-| Meta Muse     | User gives Muse the Kova URL in chat. If Muse runs the standard MCP OAuth discovery, it gets the same flow. **Open question:** if it can only take a bare URL, we need a per-agent *capability URL* (`/mcp/c/<token>`). That puts a secret in a URL (logs, chat history), so it would be opt-in, short-lived, and clearly labelled in the portal. Needs verifying against Muse's real behaviour before we build it. |
-| Anything else | Static bearer token from `kova token issue` (CLI or portal).                    |
+| Claude Duet, OpenAI Dots | Add Kova as a remote MCP connector; sign in on Kova's page.           |
+| Meta Muse     | Give it the Kova URL in chat. If it runs the standard MCP sign-in, same flow. If it can only use a bare URL, Kova would need a per-agent secret URL — still an open question, to check against Muse's real behaviour. |
+| Anything else | Static token from `kova token issue`.                                            |
 
-In the OAuth flow Kova is its own authorization server: the consent screen is
-where the user picks (or creates) which **agent** the client is, and which
-connectors it gets. Every OAuth access token Kova issues is an ordinary agent
-token underneath, so revocation and grants work the same way.
+Tested end to end with the MCP Python SDK's own OAuth client (discovery → registration →
+PKCE → consent → token → tool calls), not against the named clients themselves.
 
 ## Post-quantum by default
 
@@ -155,6 +175,11 @@ kova/
 │   ├── auth.py            # MCP TokenVerifier → AgentPrincipal
 │   ├── access.py          # per-agent MCP middleware (list filter, call gate)
 │   ├── connect.py         # /connect/start → provider consent → /connect/<p>/callback
+│   ├── passwords.py       # Argon2id
+│   ├── oauth/
+│   │   ├── provider.py    # OAuth 2.1 server: clients, codes, rotating refresh tokens
+│   │   ├── consent.py     # /oauth/consent: sign in, pick agent + services, approve
+│   │   └── limiter.py     # sign-in throttling
 │   ├── connectors/
 │   │   ├── base.py        # Connector base class, @tool decorator, registry
 │   │   ├── oauth.py       # consent URL, code exchange, refresh, revoke, API calls
@@ -186,8 +211,9 @@ kova/
      claiming it for HTTPS.
 3. **First connectors: Gmail, Google Drive, Slack.** Read and write tools for all three; OAuth connect flow with PKCE and single-use sealed connect
    requests; automatic token refresh; revocation at the provider on disconnect. *Done.*
-4. **OAuth 2.1 authorization server** for Duet/Dots/Muse, with a consent
-   screen that binds the client to an agent.
+4. **OAuth 2.1 authorization server** for Duet/Dots/Muse: dynamic registration, PKCE,
+   consent screen that binds the client to an agent, rotating refresh tokens with reuse
+   detection. *Done.* Later: Client ID Metadata Documents, passkeys.
 5. **Portal.** Log in, connect providers, toggle agent ↔ connector grants,
    revoke agents, view audit log.
 

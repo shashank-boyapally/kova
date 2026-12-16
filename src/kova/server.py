@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 
 import kova
@@ -13,6 +13,7 @@ from kova.access import AgentAccessMiddleware
 from kova.auth import KovaTokenVerifier, current_principal
 from kova.config import Settings
 from kova.connectors.base import Connector, ToolRegistry
+from kova.oauth.provider import KovaOAuthProvider
 from kova.store import Store
 
 INSTRUCTIONS = (
@@ -23,17 +24,21 @@ INSTRUCTIONS = (
 
 def build_mcp_server(settings: Settings, store: Store, connectors: Iterable[Connector] = ()) -> MCPServer:
     verifier = KovaTokenVerifier(store, issuer=settings.base_url, resource_url=settings.mcp_url)
+    # Kova is its own OAuth authorization server; the provider verifies tokens via `verifier`.
+    oauth = KovaOAuthProvider(settings, store, verifier)
     server = MCPServer(
         name="kova",
         title="Kova",
         instructions=INSTRUCTIONS,
         version=kova.__version__,
         website_url="https://github.com/shashank-boyapally/kova",
-        token_verifier=verifier,
+        auth_server_provider=oauth,
         auth=AuthSettings(
             issuer_url=settings.base_url,
             resource_server_url=settings.mcp_url,
             validate_token_resource=True,
+            client_registration_options=ClientRegistrationOptions(enabled=True),
+            revocation_options=RevocationOptions(enabled=True),
         ),
     )
     registry = ToolRegistry(server, store)
@@ -59,4 +64,5 @@ def build_mcp_server(settings: Settings, store: Store, connectors: Iterable[Conn
         registry.add_connector(connector)
 
     server.kova_registry = registry  # type: ignore[attr-defined]  # for tests and introspection
+    server.kova_oauth = oauth  # type: ignore[attr-defined]
     return server

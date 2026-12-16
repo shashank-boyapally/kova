@@ -50,6 +50,8 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: new_id("usr"))
     email: Mapped[str] = mapped_column(String(320), unique=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    password_hash: Mapped[str | None] = mapped_column(String(200), default=None)
+    """Argon2id, PHC-encoded. Used to approve agents in the browser (OAuth consent)."""
 
 
 class Agent(Base):
@@ -74,6 +76,71 @@ class AgentToken(Base):
     expires_at: Mapped[datetime | None] = mapped_column(default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(default=None)
     last_used_at: Mapped[datetime | None] = mapped_column(default=None)
+    family_id: Mapped[str | None] = mapped_column(String(32), default=None, index=True)
+    """Set for OAuth-issued tokens: every token from one sign-in shares a family, revoked together."""
+    oauth_client_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    """The OAuth client this token was issued to (None for static tokens from the CLI)."""
+
+
+class OAuthClient(Base):
+    """An MCP client (Claude Duet, OpenAI Dots, …) registered via dynamic client registration.
+
+    Registration is open, as the MCP spec expects: a client is just a name and redirect URIs
+    until a user approves it on the consent screen. Its secret, if any, is vault-sealed.
+    """
+
+    __tablename__ = "oauth_clients"
+
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    metadata_json: Mapped[str] = mapped_column()
+    client_secret: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class PendingAuthorization(Base):
+    """An /authorize request waiting for the user to sign in and approve it (10 minutes)."""
+
+    __tablename__ = "pending_authorizations"
+
+    id_hash: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.client_id", ondelete="CASCADE"))
+    params_json: Mapped[str] = mapped_column()
+    csrf: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), default=None)
+    browser_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32), default=None)
+    """Hash of the cookie set at sign-in: only the browser that signed in can approve."""
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column()
+
+
+class AuthorizationCodeRow(Base):
+    __tablename__ = "authorization_codes"
+
+    code_hash: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.client_id", ondelete="CASCADE"))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    family_id: Mapped[str] = mapped_column(String(32))
+    params_json: Mapped[str] = mapped_column()
+    expires_at: Mapped[datetime] = mapped_column()
+    used_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class RefreshTokenRow(Base):
+    """OAuth refresh tokens. Rotated on every use; reusing an old one revokes the whole family."""
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    secret_hash: Mapped[bytes] = mapped_column(LargeBinary(32))
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.client_id", ondelete="CASCADE"))
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    family_id: Mapped[str] = mapped_column(String(32), index=True)
+    scopes: Mapped[str] = mapped_column(default="")
+    resource: Mapped[str | None] = mapped_column(default=None)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column()
+    used_at: Mapped[datetime | None] = mapped_column(default=None)
+    revoked_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class Connection(Base):

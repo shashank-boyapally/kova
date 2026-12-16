@@ -25,10 +25,9 @@ Meta Muse  ──┘  (one URL, one        └─▶ Slack
   log. See [docs/architecture.md](docs/architecture.md#post-quantum-by-default).
 - **Easy to self-host.** One container, SQLite by default, Postgres when you want it.
 
-> **Status: early (v0.1).** The MCP server, per-agent token/grant enforcement, the
-> post-quantum credential vault and the Gmail, Google Drive and Slack connectors work
-> today. The OAuth login flow for agents and the web portal are next — see the
-> [roadmap](docs/architecture.md#roadmap).
+> **Status: early (v0.1).** The MCP server, agent sign-in (OAuth 2.1), per-agent grants,
+> the post-quantum credential vault and the Gmail, Google Drive and Slack connectors work
+> today. The web portal is next — see the [roadmap](docs/architecture.md#roadmap).
 
 ## Quick start
 
@@ -38,23 +37,26 @@ docker compose build
 echo "KOVA_MASTER_KEY=$(docker compose run --rm --no-deps kova keys generate 2>/dev/null)" >> .env
 docker compose up -d
 
-# create yourself and an agent, then mint the agent's token (shown once)
 docker compose exec kova kova user create you@example.com
-docker compose exec kova kova agent create --user you@example.com "Claude Duet"
-docker compose exec kova kova token issue agt_…
+docker compose exec -it kova kova user set-password you@example.com   # used to approve agents
 ```
 
-Point your agent's MCP connector at `http://localhost:8080/mcp` with header
-`Authorization: Bearer kova_at_…`, then ask it to call `kova_whoami`.
+### Connect an agent
 
-For a public server, turn on the bundled HTTPS proxy (Caddy, automatic certificates,
-post-quantum key exchange):
+**Agents that support MCP sign-in** (Claude Duet, OpenAI Dots, Meta Muse, and any client
+that implements the MCP authorization spec): add Kova as a remote MCP server at
+`https://<your-kova>/mcp`. The agent registers itself, opens Kova's sign-in page, and you
+choose which agent it is and which connected services it may use. It gets a one-hour access
+token that refreshes automatically; nothing to copy or paste.
+
+**Anything else:** issue a static token and paste it as a bearer token:
 
 ```bash
-echo "KOVA_DOMAIN=kova.example.com" >> .env
-echo "KOVA_PUBLIC_URL=https://kova.example.com" >> .env   # tokens are bound to this URL
-docker compose --profile tls up -d
+kova agent create --user you@example.com "My script"
+kova token issue agt_…        # shown once; send as  Authorization: Bearer kova_at_…
 ```
+
+Ask the agent to call `kova_whoami` to check what it can reach.
 
 ### Without Docker
 
@@ -124,7 +126,8 @@ kova agent create --user you@example.com "Meta Muse"
 kova grant add agt_… slack       # Muse can now see Slack tools
 kova grant remove agt_… slack    # …and now it can't (takes effect on the next request)
 kova token revoke <token id>     # kill one token
-kova agent disable agt_…         # kill every token of one agent; others keep working
+kova agent disable agt_…         # sign one agent out everywhere (tokens and refresh tokens);
+                                 # other agents keep working
 kova audit --user you@example.com
 ```
 

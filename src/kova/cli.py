@@ -38,6 +38,21 @@ async def user_create(store: Store, args) -> int:
     return 0
 
 
+async def user_set_password(store: Store, args) -> int:
+    import getpass
+
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\n")
+    else:
+        password = getpass.getpass("New password: ")
+        if getpass.getpass("Repeat it: ") != password:
+            print("error: passwords don't match", file=sys.stderr)
+            return 1
+    await store.set_password(args.email, password)
+    print(f"password set for {args.email}; agents can now be approved in the browser")
+    return 0
+
+
 async def agent_create(store: Store, args) -> int:
     user = await store.require_user(args.user)
     agent = await store.create_agent(user.id, args.name)
@@ -194,6 +209,10 @@ def build_parser() -> argparse.ArgumentParser:
     c = users.add_parser("create")
     c.add_argument("email")
     c.set_defaults(run=user_create)
+    c = users.add_parser("set-password", help="set the password used to approve agents in the browser")
+    c.add_argument("email")
+    c.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
+    c.set_defaults(run=user_set_password)
 
     agents = group("agent", "manage agents")
     c = agents.add_parser("create")

@@ -31,6 +31,7 @@ class KovaTokenVerifier:
         claims: dict[str, Any] = {
             "iss": self.issuer,
             _CLAIM: {
+                "agent_id": principal.agent_id,
                 "agent_name": principal.agent_name,
                 "token_id": principal.token_id,
             },
@@ -39,7 +40,9 @@ class KovaTokenVerifier:
             # The SDK never reads the raw token back on the resource-server side, so keep
             # only the non-secret token id in memory rather than the plaintext.
             token=principal.token_id,
-            client_id=principal.agent_id,
+            # The OAuth client for tokens from a sign-in (the SDK matches revocations on it);
+            # the agent itself for static tokens. Kova's own checks use the claim below.
+            client_id=principal.oauth_client_id or principal.agent_id,
             subject=principal.user_id,
             scopes=[],
             expires_at=int(principal.expires_at.timestamp()) if principal.expires_at else None,
@@ -54,7 +57,7 @@ def principal_from_access_token(token: AccessToken | None) -> AgentPrincipal | N
     extra = token.claims[_CLAIM]
     return AgentPrincipal(
         user_id=token.subject,
-        agent_id=token.client_id,
+        agent_id=extra["agent_id"],
         agent_name=extra["agent_name"],
         token_id=extra["token_id"],
         expires_at=None,

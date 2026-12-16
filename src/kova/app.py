@@ -18,6 +18,7 @@ from kova.connectors.base import Connector
 from kova.connectors.catalog import configured_connectors
 from kova.connectors.oauth import OAuthConnector
 from kova.db import Database
+from kova.oauth.consent import consent_routes
 from kova.server import build_mcp_server
 from kova.store import Store
 
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None, *, connectors: Iterable[Connect
         routes=[
             Route("/healthz", healthz),
             *connect_routes(settings, store, oauth_connectors),
+            *consent_routes(settings, store, mcp.kova_oauth),
             Mount("/", app=mcp_app),  # /mcp and /.well-known/oauth-protected-resource/mcp
         ],
         lifespan=lifespan,

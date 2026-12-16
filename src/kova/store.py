@@ -12,8 +12,19 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from kova import tokens
-from kova.db import Agent, AgentToken, AuditEvent, Connection, ConnectRequest, Database, Grant, User, utcnow
+from kova import passwords, tokens
+from kova.db import (
+    Agent,
+    AgentToken,
+    AuditEvent,
+    Connection,
+    ConnectRequest,
+    Database,
+    Grant,
+    RefreshTokenRow,
+    User,
+    utcnow,
+)
 from kova.vault import Vault, VaultError, context
 
 PROVIDER_RE = re.compile(r"^[a-z][a-z0-9]{1,39}$")
@@ -35,6 +46,7 @@ class AgentPrincipal:
     agent_name: str
     token_id: str
     expires_at: datetime | None
+    oauth_client_id: str | None = None
 
 
 def validate_provider(provider: str) -> str:
@@ -95,6 +107,25 @@ class Store:
         async with self.db.sessions() as s:
             return await s.scalar(select(User).where(User.email == email.strip().lower()))
 
+    async def set_password(self, email: str, password: str) -> None:
+        problem = passwords.check_strength(password)
+        if problem:
+            raise StoreError(problem)
+        user = await self.require_user(email)
+        async with self.db.sessions() as s:
+            await s.execute(
+                update(User).where(User.id == user.id).values(password_hash=passwords.hash_password(password))
+            )
+            await s.commit()
+        await self.audit(user_id=user.id, action="user.set_password", outcome="ok")
+
+    async def check_login(self, email: str, password: str) -> User | None:
+        """Email + password → user. Same work whether or not the account exists."""
+        user = await self.get_user_by_email(email)
+        ok = passwords.verify_password(password, user.password_hash if user else None)
+        await self.audit(user_id=user.id if user else None, action="user.login", outcome="ok" if ok else "denied")
+        return user if ok and user else None
+
     async def require_user(self, email: str) -> User:
         user = await self.get_user_by_email(email)
         if user is None:
@@ -115,6 +146,16 @@ class Store:
             except IntegrityError:
                 raise StoreError(f"agent {name!r} already exists") from None
             return agent
+
+    async def create_agent_unique(self, user_id: str, name: str) -> Agent:
+        """Create an agent, adding " (2)", " (3)"… if the user already has one with this name."""
+        base = (name.strip() or "Agent")[:90]
+        for n in range(1, 50):
+            try:
+                return await self.create_agent(user_id, base if n == 1 else f"{base} ({n})")
+            except StoreError:
+                continue
+        raise StoreError("too many agents with that name")
 
     async def get_agent(self, agent_id: str) -> Agent | None:
         async with self.db.sessions() as s:
@@ -138,6 +179,11 @@ class Store:
             result = await s.execute(
                 update(AgentToken)
                 .where(AgentToken.agent_id == agent_id, AgentToken.revoked_at.is_(None))
+                .values(revoked_at=now)
+            )
+            await s.execute(
+                update(RefreshTokenRow)
+                .where(RefreshTokenRow.agent_id == agent_id, RefreshTokenRow.revoked_at.is_(None))
                 .values(revoked_at=now)
             )
             await s.commit()
@@ -230,6 +276,7 @@ class Store:
                 agent_name=agent.name,
                 token_id=token.id,
                 expires_at=token.expires_at,
+                oauth_client_id=token.oauth_client_id,
             )
 
     # ── connections and grants ───────────────────────────────────────────────
