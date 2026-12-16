@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx2
+import pytest
+import uvicorn
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+from kova.app import create_app
+from kova.config import Settings
+from kova.connectors import Connector, tool
+from kova.db import Database
+from kova.store import Store
+
+
+class Alpha(Connector):
+    provider = "alpha"
+    display_name = "Alpha"
+
+    @tool(description="Read an alpha item.")
+    async def read(self, item: str) -> str:
+        return f"alpha:{item}"
+
+
+class Beta(Connector):
+    provider = "beta"
+    display_name = "Beta"
+
+    @tool(description="Write a beta item.", read_only=False)
+    async def write(self, text: str) -> str:
+        return f"beta:{text}"
+
+
+@pytest.fixture
+def db_url(tmp_path: Path) -> str:
+    return f"sqlite+aiosqlite:///{tmp_path / 'kova.db'}"
+
+
+@pytest.fixture
+async def store(db_url: str) -> AsyncIterator[Store]:
+    db = Database(db_url)
+    await db.create_all()
+    yield Store(db)
+    await db.dispose()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@dataclass
+class RunningKova:
+    base_url: str
+
+    @property
+    def mcp_url(self) -> str:
+        return f"{self.base_url}/mcp"
+
+
+@pytest.fixture
+def kova_server(db_url: str) -> Iterator[RunningKova]:
+    """A real Kova server over HTTP, in a background thread, with the Alpha and Beta connectors."""
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    settings = Settings(public_url=base, database_url=db_url, host="127.0.0.1", port=port)
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(settings, connectors=[Alpha(), Beta()]), port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        if time.monotonic() > deadline:
+            raise RuntimeError("Kova test server did not start")
+        time.sleep(0.02)
+    yield RunningKova(base_url=base)
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+@asynccontextmanager
+async def mcp_client(url: str, token: str) -> AsyncIterator[Client]:
+    async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}) as http:
+        async with Client(streamable_http_client(url, http_client=http)) as client:
+            yield client

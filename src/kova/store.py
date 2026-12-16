@@ -1,0 +1,307 @@
+"""All reads and writes of Kova's own data: users, agents, agent tokens, connections, grants, audit."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
+
+from kova import tokens
+from kova.db import Agent, AgentToken, AuditEvent, Connection, Database, Grant, User, utcnow
+
+PROVIDER_RE = re.compile(r"^[a-z][a-z0-9]{1,39}$")
+RESERVED_PROVIDERS = frozenset({"kova"})
+_LAST_USED_RESOLUTION = timedelta(minutes=1)
+
+
+class StoreError(Exception):
+    """A request that can't be satisfied (unknown id, duplicate name, …). Safe to show to the user."""
+
+
+@dataclass(frozen=True)
+class AgentPrincipal:
+    """Who is calling: resolved from a valid agent token on every request."""
+
+    user_id: str
+    agent_id: str
+    agent_name: str
+    token_id: str
+    expires_at: datetime | None
+
+
+def validate_provider(provider: str) -> str:
+    if not PROVIDER_RE.match(provider) or provider in RESERVED_PROVIDERS:
+        raise StoreError(f"invalid provider name: {provider!r}")
+    return provider
+
+
+class Store:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    # ── users ────────────────────────────────────────────────────────────────
+
+    async def create_user(self, email: str) -> User:
+        email = email.strip().lower()
+        if "@" not in email:
+            raise StoreError("invalid email")
+        async with self.db.sessions() as s:
+            user = User(email=email)
+            s.add(user)
+            try:
+                await s.commit()
+            except IntegrityError:
+                raise StoreError(f"user {email} already exists") from None
+            return user
+
+    async def get_user_by_email(self, email: str) -> User | None:
+        async with self.db.sessions() as s:
+            return await s.scalar(select(User).where(User.email == email.strip().lower()))
+
+    async def require_user(self, email: str) -> User:
+        user = await self.get_user_by_email(email)
+        if user is None:
+            raise StoreError(f"no user {email}")
+        return user
+
+    # ── agents ───────────────────────────────────────────────────────────────
+
+    async def create_agent(self, user_id: str, name: str) -> Agent:
+        name = name.strip()
+        if not 1 <= len(name) <= 100:
+            raise StoreError("agent name must be 1-100 characters")
+        async with self.db.sessions() as s:
+            agent = Agent(user_id=user_id, name=name)
+            s.add(agent)
+            try:
+                await s.commit()
+            except IntegrityError:
+                raise StoreError(f"agent {name!r} already exists") from None
+            return agent
+
+    async def get_agent(self, agent_id: str) -> Agent | None:
+        async with self.db.sessions() as s:
+            return await s.get(Agent, agent_id)
+
+    async def list_agents(self, user_id: str) -> list[Agent]:
+        async with self.db.sessions() as s:
+            return list(await s.scalars(select(Agent).where(Agent.user_id == user_id).order_by(Agent.created_at)))
+
+    async def disable_agent(self, agent_id: str) -> int:
+        """Disable an agent and revoke all of its tokens. Returns how many tokens were revoked.
+
+        Other agents are untouched, even ones of the same user.
+        """
+        now = utcnow()
+        async with self.db.sessions() as s:
+            agent = await s.get(Agent, agent_id)
+            if agent is None:
+                raise StoreError(f"no agent {agent_id}")
+            agent.disabled_at = agent.disabled_at or now
+            result = await s.execute(
+                update(AgentToken)
+                .where(AgentToken.agent_id == agent_id, AgentToken.revoked_at.is_(None))
+                .values(revoked_at=now)
+            )
+            await s.commit()
+        await self.audit(user_id=agent.user_id, agent_id=agent_id, action="agent.disable", outcome="ok")
+        return result.rowcount or 0
+
+    # ── agent tokens ─────────────────────────────────────────────────────────
+
+    async def issue_token(
+        self, agent_id: str, *, ttl: timedelta | None = None, label: str | None = None
+    ) -> tokens.MintedToken:
+        minted = tokens.mint()
+        async with self.db.sessions() as s:
+            agent = await s.get(Agent, agent_id)
+            if agent is None:
+                raise StoreError(f"no agent {agent_id}")
+            if agent.disabled_at is not None:
+                raise StoreError(f"agent {agent_id} is disabled")
+            s.add(
+                AgentToken(
+                    id=minted.token_id,
+                    agent_id=agent_id,
+                    secret_hash=minted.secret_hash,
+                    label=label,
+                    expires_at=utcnow() + ttl if ttl else None,
+                )
+            )
+            await s.commit()
+        await self.audit(
+            user_id=agent.user_id, agent_id=agent_id, token_id=minted.token_id, action="token.issue", outcome="ok"
+        )
+        return minted
+
+    async def list_tokens(self, agent_id: str) -> list[AgentToken]:
+        async with self.db.sessions() as s:
+            return list(
+                await s.scalars(
+                    select(AgentToken).where(AgentToken.agent_id == agent_id).order_by(AgentToken.created_at)
+                )
+            )
+
+    async def revoke_token(self, token_id: str) -> bool:
+        """Revoke one token. Returns False if it doesn't exist or was already revoked."""
+        async with self.db.sessions() as s:
+            row = (
+                await s.execute(
+                    select(AgentToken, Agent)
+                    .join(Agent, Agent.id == AgentToken.agent_id)
+                    .where(AgentToken.id == token_id)
+                )
+            ).first()
+            if row is None or row.AgentToken.revoked_at is not None:
+                return False
+            row.AgentToken.revoked_at = utcnow()
+            await s.commit()
+        await self.audit(
+            user_id=row.Agent.user_id, agent_id=row.Agent.id, token_id=token_id, action="token.revoke", outcome="ok"
+        )
+        return True
+
+    async def authenticate(self, presented: str) -> AgentPrincipal | None:
+        """Resolve a presented token to its agent, or ``None``. Runs on every MCP request."""
+        parsed = tokens.parse(presented)
+        if parsed is None:
+            return None
+        async with self.db.sessions() as s:
+            row = (
+                await s.execute(
+                    select(AgentToken, Agent)
+                    .join(Agent, Agent.id == AgentToken.agent_id)
+                    .where(AgentToken.id == parsed.token_id)
+                )
+            ).first()
+            if row is None:
+                return None
+            token, agent = row.AgentToken, row.Agent
+            if not tokens.secret_matches(parsed.secret, token.secret_hash):
+                return None
+            now = utcnow()
+            if token.revoked_at is not None or agent.disabled_at is not None:
+                return None
+            if token.expires_at is not None and token.expires_at <= now:
+                return None
+            if token.last_used_at is None or now - token.last_used_at >= _LAST_USED_RESOLUTION:
+                token.last_used_at = now
+                await s.commit()
+            return AgentPrincipal(
+                user_id=agent.user_id,
+                agent_id=agent.id,
+                agent_name=agent.name,
+                token_id=token.id,
+                expires_at=token.expires_at,
+            )
+
+    # ── connections and grants ───────────────────────────────────────────────
+
+    async def add_connection(self, user_id: str, provider: str) -> Connection:
+        validate_provider(provider)
+        async with self.db.sessions() as s:
+            conn = Connection(user_id=user_id, provider=provider)
+            s.add(conn)
+            try:
+                await s.commit()
+            except IntegrityError:
+                raise StoreError(f"{provider} is already connected") from None
+            return conn
+
+    async def list_connections(self, user_id: str) -> list[Connection]:
+        async with self.db.sessions() as s:
+            return list(
+                await s.scalars(select(Connection).where(Connection.user_id == user_id).order_by(Connection.provider))
+            )
+
+    async def grant(self, agent_id: str, provider: str) -> None:
+        """Let an agent use the agent owner's connection to ``provider``."""
+        validate_provider(provider)
+        async with self.db.sessions() as s:
+            agent = await s.get(Agent, agent_id)
+            if agent is None:
+                raise StoreError(f"no agent {agent_id}")
+            # The connection is looked up through the agent's own user: an agent can never
+            # be granted another user's connection.
+            conn = await s.scalar(
+                select(Connection).where(Connection.user_id == agent.user_id, Connection.provider == provider)
+            )
+            if conn is None:
+                raise StoreError(f"{provider} is not connected for this agent's user")
+            if await s.get(Grant, (agent_id, conn.id)) is None:
+                s.add(Grant(agent_id=agent_id, connection_id=conn.id))
+                await s.commit()
+        await self.audit(user_id=agent.user_id, agent_id=agent_id, action="grant.add", target=provider, outcome="ok")
+
+    async def revoke_grant(self, agent_id: str, provider: str) -> bool:
+        async with self.db.sessions() as s:
+            agent = await s.get(Agent, agent_id)
+            if agent is None:
+                raise StoreError(f"no agent {agent_id}")
+            conn_ids = select(Connection.id).where(Connection.user_id == agent.user_id, Connection.provider == provider)
+            result = await s.execute(delete(Grant).where(Grant.agent_id == agent_id, Grant.connection_id.in_(conn_ids)))
+            await s.commit()
+        removed = bool(result.rowcount)
+        if removed:
+            await self.audit(
+                user_id=agent.user_id, agent_id=agent_id, action="grant.remove", target=provider, outcome="ok"
+            )
+        return removed
+
+    async def granted_providers(self, agent_id: str) -> frozenset[str]:
+        """Providers whose tools this agent may see and call."""
+        async with self.db.sessions() as s:
+            rows = await s.scalars(
+                select(Connection.provider)
+                .join(Grant, Grant.connection_id == Connection.id)
+                .join(Agent, Agent.id == Grant.agent_id)
+                .where(
+                    Grant.agent_id == agent_id,
+                    Connection.user_id == Agent.user_id,  # belt and braces: never cross users
+                    Agent.disabled_at.is_(None),
+                )
+            )
+            return frozenset(rows)
+
+    # ── audit ────────────────────────────────────────────────────────────────
+
+    async def audit(
+        self,
+        *,
+        action: str,
+        outcome: str,
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        token_id: str | None = None,
+        target: str | None = None,
+    ) -> None:
+        async with self.db.sessions() as s:
+            s.add(
+                AuditEvent(
+                    user_id=user_id, agent_id=agent_id, token_id=token_id, action=action, target=target, outcome=outcome
+                )
+            )
+            await s.commit()
+
+    async def audit_principal(
+        self, principal: AgentPrincipal, *, action: str, target: str | None, outcome: str
+    ) -> None:
+        await self.audit(
+            user_id=principal.user_id,
+            agent_id=principal.agent_id,
+            token_id=principal.token_id,
+            action=action,
+            target=target,
+            outcome=outcome,
+        )
+
+    async def list_audit(self, user_id: str, limit: int = 100) -> list[AuditEvent]:
+        async with self.db.sessions() as s:
+            return list(
+                await s.scalars(
+                    select(AuditEvent).where(AuditEvent.user_id == user_id).order_by(AuditEvent.id.desc()).limit(limit)
+                )
+            )

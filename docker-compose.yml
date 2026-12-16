@@ -1,0 +1,18 @@
+services:
+  kova:
+    build: .
+    image: kova:latest
+    ports:
+      - "127.0.0.1:8080:8080"   # put a TLS-terminating reverse proxy in front for anything non-local
+    environment:
+      KOVA_PUBLIC_URL: ${KOVA_PUBLIC_URL:-http://localhost:8080}
+    volumes:
+      - kova-data:/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+volumes:
+  kova-data:

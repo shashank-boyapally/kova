@@ -1,0 +1,46 @@
+[project]
+name = "kova"
+version = "0.1.0"
+description = "Connect your services once; let every AI agent reach them through one MCP endpoint."
+readme = "README.md"
+license = "MIT"
+keywords = ["mcp", "ai-agents", "oauth", "connectors"]
+authors = [
+    { name = "Shashank Reddy Boyapally" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "mcp>=2.3,<3",
+    "pydantic-settings>=2",
+    "sqlalchemy[asyncio]>=2",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+kova = "kova.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.15,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
+ignore = ["S101"]  # asserts are fine in tests
