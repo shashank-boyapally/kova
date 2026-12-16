@@ -9,6 +9,11 @@ services:
       # Seals connector logins (hybrid ML-KEM-768 + X25519). Kova refuses to start without it.
       KOVA_MASTER_KEY: ${KOVA_MASTER_KEY:-}
       KOVA_RETIRED_MASTER_KEYS: ${KOVA_RETIRED_MASTER_KEYS:-}
+      # Connectors appear once their OAuth app is configured (see README "Connectors").
+      KOVA_GOOGLE_CLIENT_ID: ${KOVA_GOOGLE_CLIENT_ID:-}
+      KOVA_GOOGLE_CLIENT_SECRET: ${KOVA_GOOGLE_CLIENT_SECRET:-}
+      KOVA_SLACK_CLIENT_ID: ${KOVA_SLACK_CLIENT_ID:-}
+      KOVA_SLACK_CLIENT_SECRET: ${KOVA_SLACK_CLIENT_SECRET:-}
     volumes:
       - kova-data:/data
     restart: unless-stopped

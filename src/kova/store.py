@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -11,11 +13,12 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from kova import tokens
-from kova.db import Agent, AgentToken, AuditEvent, Connection, Database, Grant, User, utcnow
+from kova.db import Agent, AgentToken, AuditEvent, Connection, ConnectRequest, Database, Grant, User, utcnow
 from kova.vault import Vault, VaultError, context
 
 PROVIDER_RE = re.compile(r"^[a-z][a-z0-9]{1,39}$")
 RESERVED_PROVIDERS = frozenset({"kova"})
+CONNECT_REQUEST_TTL = timedelta(minutes=10)
 _LAST_USED_RESOLUTION = timedelta(minutes=1)
 
 
@@ -38,6 +41,24 @@ def validate_provider(provider: str) -> str:
     if not PROVIDER_RE.match(provider) or provider in RESERVED_PROVIDERS:
         raise StoreError(f"invalid provider name: {provider!r}")
     return provider
+
+
+@dataclass(frozen=True, repr=False)
+class PendingConnect:
+    user_id: str
+    provider: str
+    code_verifier: str
+
+    def __repr__(self) -> str:
+        return f"PendingConnect(user_id={self.user_id!r}, provider={self.provider!r})"
+
+
+def _state_hash(state: str) -> bytes:
+    return hashlib.sha256(state.encode()).digest()
+
+
+def _verifier_aad(state_hash: bytes, user_id: str, provider: str) -> bytes:
+    return context("connect-request", state_hash.hex(), user_id, provider)
 
 
 def _credentials_aad(conn: Connection) -> bytes:
@@ -340,6 +361,120 @@ class Store:
             await s.commit()
         await self.audit(action="keys.rotate", target=f"{count} credentials", outcome="ok")
         return count
+
+    async def update_credentials_for(self, principal: AgentPrincipal, provider: str, credentials: dict) -> None:
+        """Write back refreshed provider tokens during a tool call. Same grant check as reading."""
+        vault = self._require_vault()
+        async with self.db.sessions() as s:
+            conn = await s.scalar(
+                select(Connection)
+                .join(Grant, Grant.connection_id == Connection.id)
+                .join(Agent, Agent.id == Grant.agent_id)
+                .where(
+                    Agent.id == principal.agent_id,
+                    Agent.user_id == principal.user_id,
+                    Agent.disabled_at.is_(None),
+                    Connection.user_id == Agent.user_id,
+                    Connection.provider == provider,
+                )
+            )
+            if conn is None:
+                raise StoreError(f"{provider} is not available to this agent")
+            conn.credentials = vault.seal(json.dumps(credentials).encode(), _credentials_aad(conn))
+            conn.credentials_updated_at = utcnow()
+            await s.commit()
+
+    # ── connecting providers (OAuth) ─────────────────────────────────────────
+
+    async def create_connect_request(self, user_id: str, provider: str) -> str:
+        """Start connecting ``provider`` for a user. Returns the one-time ``state`` for the link."""
+        validate_provider(provider)
+        vault = self._require_vault()
+        state = secrets.token_urlsafe(32)
+        verifier = secrets.token_urlsafe(64)[:96]  # RFC 7636: 43-128 unreserved characters
+        state_hash = _state_hash(state)
+        async with self.db.sessions() as s:
+            s.add(
+                ConnectRequest(
+                    state_hash=state_hash,
+                    user_id=user_id,
+                    provider=provider,
+                    code_verifier=vault.seal(verifier.encode(), _verifier_aad(state_hash, user_id, provider)),
+                    expires_at=utcnow() + CONNECT_REQUEST_TTL,
+                )
+            )
+            await s.commit()
+        await self.audit(user_id=user_id, action="connect.start", target=provider, outcome="ok")
+        return state
+
+    async def _load_connect_request(self, state: str, *, consume: bool) -> PendingConnect | None:
+        vault = self._require_vault()
+        state_hash = _state_hash(state)
+        async with self.db.sessions() as s:
+            req = await s.get(ConnectRequest, state_hash)
+            if req is None or req.used_at is not None or req.expires_at <= utcnow():
+                return None
+            if consume:
+                # Single use: the conditional update means two concurrent callbacks can't both win.
+                result = await s.execute(
+                    update(ConnectRequest)
+                    .where(ConnectRequest.state_hash == state_hash, ConnectRequest.used_at.is_(None))
+                    .values(used_at=utcnow())
+                )
+                await s.commit()
+                if result.rowcount != 1:
+                    return None
+            try:
+                verifier = vault.open(req.code_verifier, _verifier_aad(state_hash, req.user_id, req.provider))
+            except VaultError:
+                return None
+            return PendingConnect(user_id=req.user_id, provider=req.provider, code_verifier=verifier.decode())
+
+    async def peek_connect_request(self, state: str) -> PendingConnect | None:
+        return await self._load_connect_request(state, consume=False)
+
+    async def consume_connect_request(self, state: str) -> PendingConnect | None:
+        return await self._load_connect_request(state, consume=True)
+
+    async def save_connection(self, user_id: str, provider: str, credentials: dict, account: str | None) -> Connection:
+        """Create or update a user's connection with freshly obtained, sealed credentials."""
+        validate_provider(provider)
+        vault = self._require_vault()
+        async with self.db.sessions() as s:
+            conn = await s.scalar(
+                select(Connection).where(Connection.user_id == user_id, Connection.provider == provider)
+            )
+            if conn is None:
+                conn = Connection(user_id=user_id, provider=provider)
+                s.add(conn)
+                await s.flush()  # assigns conn.id, which the AAD binds to
+            conn.account = account
+            conn.credentials = vault.seal(json.dumps(credentials).encode(), _credentials_aad(conn))
+            conn.credentials_updated_at = utcnow()
+            await s.commit()
+        await self.audit(user_id=user_id, action="connect.finish", target=provider, outcome="ok")
+        return conn
+
+    async def remove_connection(self, user_id: str, provider: str) -> dict | None:
+        """Delete a connection (and every agent's grant to it). Returns its credentials, if any,
+        so the caller can revoke them at the provider."""
+        vault = self._require_vault()
+        async with self.db.sessions() as s:
+            conn = await s.scalar(
+                select(Connection).where(Connection.user_id == user_id, Connection.provider == provider)
+            )
+            if conn is None:
+                raise StoreError(f"{provider} is not connected")
+            creds = None
+            if conn.credentials is not None:
+                try:
+                    creds = json.loads(vault.open(conn.credentials, _credentials_aad(conn)))
+                except VaultError:
+                    creds = None
+            await s.delete(conn)
+            await s.commit()
+        await self.audit(user_id=user_id, action="connection.remove", target=provider, outcome="ok")
+        return creds
 
     # ── audit ────────────────────────────────────────────────────────────────
 

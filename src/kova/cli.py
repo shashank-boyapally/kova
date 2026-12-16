@@ -87,17 +87,50 @@ async def token_revoke(store: Store, args) -> int:
     return 0
 
 
-async def connection_add(store: Store, args) -> int:
+def _offered() -> dict:
+    from kova.connectors.catalog import configured_connectors
+
+    return {c.provider: c for c in configured_connectors(Settings())}
+
+
+async def connect(store: Store, args) -> int:
+    from kova.connect import start_url
+    from kova.connectors.catalog import KNOWN_PROVIDERS
+    from kova.store import CONNECT_REQUEST_TTL
+
+    offered = _offered()
+    if args.provider not in offered:
+        if args.provider in KNOWN_PROVIDERS:
+            print(f"error: {args.provider} isn't set up on this server; see README 'Connectors'", file=sys.stderr)
+        else:
+            print(f"error: unknown provider; available: {', '.join(sorted(offered)) or 'none'}", file=sys.stderr)
+        return 1
     user = await store.require_user(args.user)
-    conn = await store.add_connection(user.id, args.provider)
-    print(f"connected {conn.provider} for {user.email} ({conn.id})")
+    state = await store.create_connect_request(user.id, args.provider)
+    minutes = int(CONNECT_REQUEST_TTL.total_seconds() // 60)
+    print(f"open this link as {user.email} within {minutes} minutes (single use):", file=sys.stderr)
+    print(start_url(Settings(), state))
     return 0
 
 
 async def connection_list(store: Store, args) -> int:
     user = await store.require_user(args.user)
     for c in await store.list_connections(user.id):
-        print(f"{c.id}  {c.provider:<12} connected {_fmt(c.created_at)}")
+        state = "ok" if c.credentials else "no login"
+        print(f"{c.id}  {c.provider:<8} {state:<9} {c.account or '-':<32} updated {_fmt(c.credentials_updated_at)}")
+    return 0
+
+
+async def connection_remove(store: Store, args) -> int:
+    user = await store.require_user(args.user)
+    creds = await store.remove_connection(user.id, args.provider)
+    connector = _offered().get(args.provider)
+    if creds and connector is not None:
+        await connector.revoke(creds)
+        await connector.http.aclose()
+        print(f"removed {args.provider} and revoked its login at the provider")
+    else:
+        print(f"removed {args.provider}")
     return 0
 
 
@@ -187,14 +220,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("token_id")
     c.set_defaults(run=token_revoke)
 
-    conns = group("connection", "manage connections")
-    c = conns.add_parser("add", help="register a connection (credentials arrive with the vault)")
+    c = sub.add_parser("connect", help="print a one-time link that connects a provider for a user")
     c.add_argument("--user", required=True)
-    c.add_argument("provider")
-    c.set_defaults(run=connection_add)
+    c.add_argument("provider", help="gmail, gdrive or slack")
+    c.set_defaults(run=connect)
+
+    conns = group("connection", "manage connected providers")
     c = conns.add_parser("list")
     c.add_argument("--user", required=True)
     c.set_defaults(run=connection_list)
+    c = conns.add_parser("remove", help="disconnect a provider and revoke its login at the provider")
+    c.add_argument("--user", required=True)
+    c.add_argument("provider")
+    c.set_defaults(run=connection_remove)
 
     grants = group("grant", "control which agent can use which connection")
     for name, fn in (("add", grant_add), ("remove", grant_remove)):

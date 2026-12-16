@@ -77,15 +77,12 @@ class RunningKova:
         return f"{self.base_url}/mcp"
 
 
-@pytest.fixture
-def kova_server(db_url: str, master_key: str) -> Iterator[RunningKova]:
-    """A real Kova server over HTTP, in a background thread, with the Alpha and Beta connectors."""
+def run_kova(db_url: str, master_key: str, connectors: list[Connector]) -> Iterator[RunningKova]:
+    """A real Kova server over HTTP, in a background thread."""
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
     settings = Settings(public_url=base, database_url=db_url, host="127.0.0.1", port=port, master_key=master_key)
-    server = uvicorn.Server(
-        uvicorn.Config(create_app(settings, connectors=[Alpha(), Beta()]), port=port, log_level="warning")
-    )
+    server = uvicorn.Server(uvicorn.Config(create_app(settings, connectors=connectors), port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
@@ -96,6 +93,12 @@ def kova_server(db_url: str, master_key: str) -> Iterator[RunningKova]:
     yield RunningKova(base_url=base)
     server.should_exit = True
     thread.join(timeout=5)
+
+
+@pytest.fixture
+def kova_server(db_url: str, master_key: str) -> Iterator[RunningKova]:
+    """Kova with the test-only Alpha and Beta connectors."""
+    yield from run_kova(db_url, master_key, [Alpha(), Beta()])
 
 
 @asynccontextmanager

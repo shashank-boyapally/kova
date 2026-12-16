@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     retired_master_keys: SecretStr | None = None
     """Comma-separated old master keys, kept only to open what they sealed until ``kova keys rotate``."""
 
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    """Your Google OAuth client (enables the Gmail and Google Drive connectors)."""
+
+    slack_client_id: str | None = None
+    slack_client_secret: SecretStr | None = None
+    """Your Slack app's OAuth credentials (enables the Slack connector)."""
+
     def load_vault(self) -> Vault:
         if self.master_key is not None and self.master_key.get_secret_value().strip():
             current = self.master_key.get_secret_value()

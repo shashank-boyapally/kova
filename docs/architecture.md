@@ -1,7 +1,7 @@
 # Kova architecture
 
-Kova is a self-hostable hub that holds a user's connector logins (Gmail, Slack,
-GitHub, …) and lets each of their AI agents reach those connectors through one
+Kova is a self-hostable hub that holds a user's connector logins (Gmail, Google Drive,
+Slack, …) and lets each of their AI agents reach those connectors through one
 remote MCP endpoint. Every agent has its own credential, and sees only the
 connectors the user has granted it.
 
@@ -9,7 +9,7 @@ connectors the user has granted it.
  Claude Duet ─┐                          ┌──────────── Kova ─────────────┐
  OpenAI Dots ─┼─ MCP (streamable HTTP) ─▶│ /mcp                          │──▶ Gmail API
  Meta Muse  ──┘   Authorization: Bearer  │  1. verify agent token        │──▶ Slack API
-                  kova_at_<id>_<secret>  │  2. load agent's grants       │──▶ GitHub API
+                  kova_at_<id>_<secret>  │  2. load agent's grants       │──▶ Drive API
                                          │  3. filter tools/list         │
        user ── browser ── /portal ──────▶│  4. gate tools/call           │
                                          │  5. open sealed creds (PQ)    │
@@ -63,6 +63,23 @@ kova_at_<16 hex token id>_<43 char urlsafe secret>
 - Tokens are shown once at creation and can never be retrieved again.
 - Agent tokens are bound to Kova's MCP resource URL (RFC 8707 `resource`),
   and the server refuses tokens bound to any other resource.
+
+## Connecting providers (OAuth)
+
+1. `kova connect --user U gmail` (later: the portal) creates a **connect request**:
+   a random `state` (only its hash is stored), the user and provider, and a PKCE verifier
+   sealed by the vault. It expires in 10 minutes and works once.
+2. `/connect/start?state=…` redirects to the provider's consent screen with the PKCE
+   challenge (Google). Slack uses its confidential-client flow with *user* scopes.
+3. `/connect/<provider>/callback` atomically consumes the request, exchanges the code
+   (with the verifier), checks every requested scope was actually granted, labels the
+   account, and seals the tokens. The browser is never trusted for *who* is connecting;
+   that comes from the request the `state` points to.
+4. Connecting grants nothing: an agent sees the provider only after `kova grant add`.
+5. During tool calls, expired access tokens are refreshed (or once on a `401`) and the
+   new tokens re-sealed, through the same grant check as reading them.
+6. Agent-supplied ids are validated before they go into provider URL paths, and provider
+   content is returned as data with an explicit "untrusted" note in each tool description.
 
 ## Connecting agents
 
@@ -130,9 +147,13 @@ kova/
 │   ├── store.py           # users, agents, tokens, connections, grants, audit
 │   ├── auth.py            # MCP TokenVerifier → AgentPrincipal
 │   ├── access.py          # per-agent MCP middleware (list filter, call gate)
+│   ├── connect.py         # /connect/start → provider consent → /connect/<p>/callback
 │   ├── connectors/
 │   │   ├── base.py        # Connector base class, @tool decorator, registry
-│   │   └── …              # gmail, slack, github (phase 3)
+│   │   ├── oauth.py       # consent URL, code exchange, refresh, revoke, API calls
+│   │   ├── google.py      # Gmail, Google Drive
+│   │   ├── slack.py       # Slack (user token)
+│   │   └── catalog.py     # which connectors are enabled, from configured OAuth apps
 │   ├── server.py          # MCPServer factory + core tools (kova_whoami)
 │   ├── app.py             # ASGI app (MCP now; portal + OAuth later)
 │   └── cli.py             # `kova serve | user | agent | token | connection | grant`
@@ -156,8 +177,10 @@ kova/
      Bump the vault blob version so old seals still open, then `kova keys rotate`.
      Check whether Caddy and agent clients support an ML-KEM-1024 TLS group before
      claiming it for HTTPS.
-3. **First connectors** (2–3, done well; proposed: Gmail, Google Drive, Slack). Read-only
-   tools first; write tools behind a separate per-grant "can write" toggle.
+3. **First connectors: Gmail, Google Drive, Slack.** Read-only tools; OAuth connect flow
+   with PKCE and single-use sealed connect requests; automatic token refresh; revocation
+   at the provider on disconnect. *Done.* Next: write tools behind a separate per-grant
+   "can write" toggle.
 4. **OAuth 2.1 authorization server** for Duet/Dots/Muse, with a consent
    screen that binds the client to an agent.
 5. **Portal.** Log in, connect providers, toggle agent ↔ connector grants,

@@ -13,7 +13,10 @@ from starlette.routing import Mount, Route
 
 import kova
 from kova.config import Settings
+from kova.connect import SECURITY_HEADERS, connect_routes
 from kova.connectors.base import Connector
+from kova.connectors.catalog import configured_connectors
+from kova.connectors.oauth import OAuthConnector
 from kova.db import Database
 from kova.server import build_mcp_server
 from kova.store import Store
@@ -31,10 +34,12 @@ def transport_security(settings: Settings) -> TransportSecuritySettings:
     )
 
 
-def create_app(settings: Settings | None = None, *, connectors: Iterable[Connector] = ()) -> Starlette:
+def create_app(settings: Settings | None = None, *, connectors: Iterable[Connector] | None = None) -> Starlette:
     settings = settings or Settings()
     db = Database(settings.database_url)
     store = Store(db, settings.load_vault())  # refuses to start without a master key
+    connectors = list(configured_connectors(settings) if connectors is None else connectors)
+    oauth_connectors = {c.provider: c for c in connectors if isinstance(c, OAuthConnector)}
     mcp = build_mcp_server(settings, store, connectors)
     mcp_app = mcp.streamable_http_app(
         streamable_http_path="/mcp",
@@ -45,18 +50,21 @@ def create_app(settings: Settings | None = None, *, connectors: Iterable[Connect
     )
 
     async def healthz(_: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "version": kova.__version__})
+        return JSONResponse({"status": "ok", "version": kova.__version__}, headers=SECURITY_HEADERS)
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         await db.create_all()
         async with mcp.session_manager.run():
             yield
+        for http in {id(c.http): c.http for c in oauth_connectors.values()}.values():
+            await http.aclose()
         await db.dispose()
 
     app = Starlette(
         routes=[
             Route("/healthz", healthz),
+            *connect_routes(settings, store, oauth_connectors),
             Mount("/", app=mcp_app),  # /mcp and /.well-known/oauth-protected-resource/mcp
         ],
         lifespan=lifespan,

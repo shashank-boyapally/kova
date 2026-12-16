@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
 from kova.auth import current_principal
@@ -57,8 +58,11 @@ class Connector:
         """
         principal = current_principal()
         if principal is None or self._store is None:
-            raise StoreError("no authenticated agent")
-        return await self._store.credentials_for(principal, self.provider)
+            raise ToolError("no authenticated agent")
+        try:
+            return await self._store.credentials_for(principal, self.provider)
+        except StoreError as e:
+            raise ToolError(str(e)) from None
 
     def tools(self) -> Iterator[tuple[str, Callable[..., Any], ToolSpec]]:
         for attr in sorted(dir(type(self))):

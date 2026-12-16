@@ -3,15 +3,15 @@
 **Connect your services once. Let every AI agent reach them through Kova.**
 
 Kova is an open-source, self-hostable hub for agent connectors — think *"Sign in with
-Google", but for the tools your AI agents use*. You connect Gmail, Slack, GitHub and
-friends to Kova once; then any agent that speaks [MCP](https://modelcontextprotocol.io)
+Google", but for the tools your AI agents use*. You connect Gmail, Google Drive, Slack
+and friends to Kova once; then any agent that speaks [MCP](https://modelcontextprotocol.io)
 plugs into a single Kova URL and gets exactly the connectors you've allowed it — nothing
 more.
 
 ```
 Claude Duet ─┐                       ┌─▶ Gmail
-OpenAI Dots ─┼──▶  Kova  /mcp  ──────┼─▶ Slack
-Meta Muse  ──┘  (one URL, one        └─▶ GitHub
+OpenAI Dots ─┼──▶  Kova  /mcp  ──────┼─▶ Google Drive
+Meta Muse  ──┘  (one URL, one        └─▶ Slack
                  token per agent)
 ```
 
@@ -25,9 +25,9 @@ Meta Muse  ──┘  (one URL, one        └─▶ GitHub
   log. See [docs/architecture.md](docs/architecture.md#post-quantum-by-default).
 - **Easy to self-host.** One container, SQLite by default, Postgres when you want it.
 
-> **Status: early (v0.1).** The MCP server, per-agent token/grant enforcement and the
-> post-quantum credential vault work today. The first real connectors, the OAuth login
-> flow for agents and the web portal are next — see the
+> **Status: early (v0.1).** The MCP server, per-agent token/grant enforcement, the
+> post-quantum credential vault and read-only Gmail, Google Drive and Slack connectors work
+> today. The OAuth login flow for agents and the web portal are next — see the
 > [roadmap](docs/architecture.md#roadmap).
 
 ## Quick start
@@ -65,11 +65,59 @@ uv run kova user create you@example.com
 uv run kova serve            # http://127.0.0.1:8080
 ```
 
+## Connectors
+
+| Provider | Name | Tools (all read-only) | Access requested |
+|---|---|---|---|
+| Gmail | `gmail` | `gmail_search_messages`, `gmail_read_message` | `gmail.readonly` |
+| Google Drive | `gdrive` | `gdrive_search_files`, `gdrive_read_file` (Docs → text, Sheets → CSV) | `drive.readonly` |
+| Slack | `slack` | `slack_search_messages`, `slack_list_channels`, `slack_read_channel` | user token: `search:read`, `channels:*`, `groups:*`, `im:history`, `mpim:history`, `users:read` |
+
+Each self-hosted Kova uses **its own** OAuth apps, so your data never passes through
+anyone else's app. Kova only offers a connector once its app is configured.
+
+### Google (Gmail and Drive)
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and
+   enable the **Gmail API** and **Google Drive API**.
+2. Configure the **OAuth consent screen** with the scopes above and add yourself as a test
+   user. While the app's status is *Testing*, Google expires refresh tokens after 7 days, so
+   you'd reconnect weekly; a Workspace *Internal* app avoids that. (Both scopes are
+   "restricted": publishing for outside users requires Google's verification.)
+3. Create an **OAuth client ID** of type *Web application* with these redirect URIs:
+   `<KOVA_PUBLIC_URL>/connect/gmail/callback` and `<KOVA_PUBLIC_URL>/connect/gdrive/callback`.
+4. Set `KOVA_GOOGLE_CLIENT_ID` and `KOVA_GOOGLE_CLIENT_SECRET`.
+
+### Slack
+
+1. At [api.slack.com/apps](https://api.slack.com/apps), create an app in your workspace.
+2. Under **OAuth & Permissions**, add the redirect URL `<KOVA_PUBLIC_URL>/connect/slack/callback`
+   (Slack requires HTTPS, so use the `tls` profile or a tunnel) and the **User Token Scopes**
+   above. Leave token rotation off.
+3. Set `KOVA_SLACK_CLIENT_ID` and `KOVA_SLACK_CLIENT_SECRET` from **Basic Information**.
+
+### Connect, then grant
+
+```bash
+kova connect --user you@example.com gmail   # prints a one-time link (10 min); open it and approve
+kova connection list --user you@example.com
+kova grant add agt_… gmail                  # nothing can use Gmail until you do this
+```
+
+Connecting never exposes a provider to any agent by itself. Logins are sealed with the
+post-quantum vault and refreshed automatically; agents only ever see tool results.
+`kova connection remove --user you@example.com gmail` deletes the login, drops every agent's
+grant to it, and revokes it at Google/Slack.
+
+> **Prompt injection.** Email, documents and chat messages are written by other people and
+> can contain instructions aimed at your agent. Tool descriptions tell agents to treat this
+> content as data, but that is a mitigation, not a guarantee: grant agents only the
+> connectors they need. Write tools will be a separate, explicit toggle.
+
 ## Managing access
 
 ```bash
 kova agent create --user you@example.com "Meta Muse"
-kova connection add --user you@example.com slack   # placeholder until connector OAuth lands
 kova grant add agt_… slack       # Muse can now see Slack tools
 kova grant remove agt_… slack    # …and now it can't (takes effect on the next request)
 kova token revoke <token id>     # kill one token
@@ -88,6 +136,10 @@ kova audit --user you@example.com
 | `KOVA_MASTER_KEY`   | *(required)*                     | Seals connector logins; from `kova keys generate` |
 | `KOVA_MASTER_KEY_FILE` | –                             | Read the master key from a file instead (Docker/K8s secrets) |
 | `KOVA_RETIRED_MASTER_KEYS` | –                         | Old keys, comma-separated, during `kova keys rotate` |
+| `KOVA_GOOGLE_CLIENT_ID` / `_SECRET` | – | Your Google OAuth client; enables Gmail and Drive |
+| `KOVA_SLACK_CLIENT_ID` / `_SECRET` | – | Your Slack app; enables Slack |
+
+> No database migrations yet (pre-1.0): after upgrading, start from a fresh database.
 
 ## Writing a connector
 

@@ -12,6 +12,7 @@ requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",
     "cryptography>=46",
+    "httpx>=0.28",
     "mcp>=2.3,<3",
     "pydantic-settings>=2",
     "sqlalchemy[asyncio]>=2",
@@ -45,3 +46,7 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
 ignore = ["S101"]  # asserts are fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+# Tests drive a server running in another thread with blocking HTTP, and use fake secrets.
+"tests/**" = ["ASYNC210", "S105", "S106"]

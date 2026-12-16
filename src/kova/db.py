@@ -89,6 +89,26 @@ class Connection(Base):
     credentials: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
     """Provider OAuth tokens, sealed by the vault (hybrid ML-KEM-768 + X25519, AES-256-GCM)."""
     credentials_updated_at: Mapped[datetime | None] = mapped_column(default=None)
+    account: Mapped[str | None] = mapped_column(String(320), default=None)
+    """Which provider account this is (e.g. an email address), for display. Not a secret."""
+
+
+class ConnectRequest(Base):
+    """A pending "connect your Gmail" link. Single-use, expires in minutes.
+
+    ``state`` travels through the provider's OAuth redirect; only its hash is stored.
+    The PKCE verifier is sealed by the vault.
+    """
+
+    __tablename__ = "connect_requests"
+
+    state_hash: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(40))
+    code_verifier: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column()
+    used_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class Grant(Base):
