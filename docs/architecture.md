@@ -150,6 +150,12 @@ kova/
 2. **Post-quantum vault.** Hybrid ML-KEM-768 + X25519 sealing of connector
    credentials, key rotation, PQ TLS via Caddy. *Done.* Still to come: Alembic
    migrations, KMS/HSM master-key backend.
+   - **TODO: align with CNSA 2.0** (prompted by the Dec 2026 OpenAI/Anthropic and
+     NSA statements on cryptography): ML-KEM-768 → ML-KEM-1024, HKDF and token
+     hashes SHA-256 → SHA-384, keep X25519 as a hybrid layer and AES-256-GCM as is.
+     Bump the vault blob version so old seals still open, then `kova keys rotate`.
+     Check whether Caddy and agent clients support an ML-KEM-1024 TLS group before
+     claiming it for HTTPS.
 3. **First connectors** (2–3, done well; proposed: Gmail, Google Drive, Slack). Read-only
    tools first; write tools behind a separate per-grant "can write" toggle.
 4. **OAuth 2.1 authorization server** for Duet/Dots/Muse, with a consent
