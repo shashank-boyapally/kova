@@ -21,6 +21,7 @@ from kova.db import (
     ConnectRequest,
     Database,
     Grant,
+    PortalSession,
     RefreshTokenRow,
     User,
     utcnow,
@@ -29,6 +30,8 @@ from kova.vault import Vault, VaultError, context
 
 PROVIDER_RE = re.compile(r"^[a-z][a-z0-9]{1,39}$")
 RESERVED_PROVIDERS = frozenset({"kova"})
+SESSION_IDLE = timedelta(hours=12)
+SESSION_MAX = timedelta(days=7)
 CONNECT_REQUEST_TTL = timedelta(minutes=10)
 _LAST_USED_RESOLUTION = timedelta(minutes=1)
 
@@ -125,6 +128,67 @@ class Store:
         ok = passwords.verify_password(password, user.password_hash if user else None)
         await self.audit(user_id=user.id if user else None, action="user.login", outcome="ok" if ok else "denied")
         return user if ok and user else None
+
+    async def get_user(self, user_id: str) -> User | None:
+        async with self.db.sessions() as s:
+            return await s.get(User, user_id)
+
+    async def change_password(self, user_id: str, current: str, new: str) -> None:
+        user = await self.get_user(user_id)
+        if user is None or not passwords.verify_password(current, user.password_hash):
+            raise StoreError("your current password is incorrect")
+        await self.set_password(user.email, new)
+        await self.end_sessions(user_id)
+
+    # ── portal sessions ──────────────────────────────────────────────────────
+
+    async def create_session(self, user_id: str) -> tuple[str, str]:
+        """Returns (cookie value, csrf token)."""
+        sid = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
+        async with self.db.sessions() as s:
+            s.add(
+                PortalSession(
+                    id_hash=hashlib.sha256(sid.encode()).digest(),
+                    user_id=user_id,
+                    csrf=csrf,
+                    expires_at=utcnow() + SESSION_MAX,
+                )
+            )
+            await s.commit()
+        return sid, csrf
+
+    async def get_session(self, sid: str | None) -> tuple[PortalSession, User] | None:
+        if not sid or len(sid) > 100:
+            return None
+        now = utcnow()
+        async with self.db.sessions() as s:
+            sess = await s.get(PortalSession, hashlib.sha256(sid.encode()).digest())
+            if sess is None:
+                return None
+            if sess.expires_at <= now or now - sess.last_seen_at > SESSION_IDLE:
+                await s.delete(sess)
+                await s.commit()
+                return None
+            user = await s.get(User, sess.user_id)
+            if user is None:
+                return None
+            if now - sess.last_seen_at > timedelta(minutes=1):
+                sess.last_seen_at = now
+                await s.commit()
+            return sess, user
+
+    async def end_session(self, sid: str | None) -> None:
+        if not sid:
+            return
+        async with self.db.sessions() as s:
+            await s.execute(delete(PortalSession).where(PortalSession.id_hash == hashlib.sha256(sid.encode()).digest()))
+            await s.commit()
+
+    async def end_sessions(self, user_id: str) -> None:
+        async with self.db.sessions() as s:
+            await s.execute(delete(PortalSession).where(PortalSession.user_id == user_id))
+            await s.commit()
 
     async def require_user(self, email: str) -> User:
         user = await self.get_user_by_email(email)
@@ -555,10 +619,25 @@ class Store:
             outcome=outcome,
         )
 
-    async def list_audit(self, user_id: str, limit: int = 100) -> list[AuditEvent]:
+    async def count_audit(self, user_id: str, *, actions: tuple[str, ...], outcome: str, since: datetime) -> int:
+        from sqlalchemy import func
+
         async with self.db.sessions() as s:
-            return list(
-                await s.scalars(
-                    select(AuditEvent).where(AuditEvent.user_id == user_id).order_by(AuditEvent.id.desc()).limit(limit)
+            return (
+                await s.scalar(
+                    select(func.count(AuditEvent.id)).where(
+                        AuditEvent.user_id == user_id,
+                        AuditEvent.action.in_(actions),
+                        AuditEvent.outcome == outcome,
+                        AuditEvent.ts >= since,
+                    )
                 )
+                or 0
             )
+
+    async def list_audit(self, user_id: str, limit: int = 100, before_id: int | None = None) -> list[AuditEvent]:
+        query = select(AuditEvent).where(AuditEvent.user_id == user_id)
+        if before_id is not None:
+            query = query.where(AuditEvent.id < before_id)
+        async with self.db.sessions() as s:
+            return list(await s.scalars(query.order_by(AuditEvent.id.desc()).limit(limit)))

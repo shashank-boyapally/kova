@@ -82,6 +82,19 @@ class AgentToken(Base):
     """The OAuth client this token was issued to (None for static tokens from the CLI)."""
 
 
+class PortalSession(Base):
+    """A signed-in browser session for the portal. Only the cookie's hash is stored."""
+
+    __tablename__ = "portal_sessions"
+
+    id_hash: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    csrf: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column()
+
+
 class OAuthClient(Base):
     """An MCP client (Claude Duet, OpenAI Dots, …) registered via dynamic client registration.
 

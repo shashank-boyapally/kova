@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="head"><div><h1>Activity</h1><p>Every sign-in, tool call, and change to access. Tool inputs and results are never recorded.</p></div></div>
+<div class="card">
+  {% if events %}
+  <div class="timeline">{% for e in events %}<div class="event {{ e.kind }}"><span class="dot"></span><div>{{ e.text }}</div><time datetime="{{ e.iso }}">{{ e.when }}</time></div>{% endfor %}</div>
+  {% if older %}<div class="actions u-mt18"><a class="btn btn-sm" href="/portal/activity?before={{ older }}">Older</a></div>{% endif %}
+  {% else %}<div class="empty"><h3>Nothing yet</h3><p>Activity appears here as agents sign in and use your services.</p></div>{% endif %}
+</div>
+{% endblock %}

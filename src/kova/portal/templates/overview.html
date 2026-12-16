@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "_macros.html" import copy_field, agent_tile %}
+{% block content %}
+<section class="hero">
+  <div>
+    <span class="eyebrow">{{ greeting }}</span>
+    <h1>{% if agents_active %}{{ agents_active }} agent{{ "s" if agents_active != 1 }} across {{ connections|length }} service{{ "s" if connections|length != 1 }}{% else %}Connect your first agent{% endif %}</h1>
+    <p>Every agent signs in with its own key and sees only the services you allow. Credentials stay sealed in Kova; agents only ever receive results.</p>
+    <div class="u-mt22 u-w520">{{ copy_field(mcp_url, "Copy URL") }}</div>
+    <p class="mute small u-mt10">Add this address to any agent as a remote MCP server.</p>
+  </div>
+  <svg class="orbit" viewBox="0 0 400 300" role="img" aria-label="Your agents connected to Kova">
+    <ellipse cx="200" cy="150" rx="170" ry="96" fill="none" stroke="currentColor" stroke-opacity=".22"/>
+    <ellipse cx="200" cy="150" rx="112" ry="62" fill="none" stroke="currentColor" stroke-opacity=".16" stroke-dasharray="2 6"/>
+    {% for p in orbit %}
+    <line x1="200" y1="150" x2="{{ p.x }}" y2="{{ p.y }}" stroke="currentColor" stroke-opacity=".18"/>
+    {% endfor %}
+    <circle cx="200" cy="150" r="34" fill="url(#kova-gold)"/>
+    <path d="M190 136v28M190 151l17-15M195.8 146.4 208 164" fill="none" stroke="#1b150b" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+    {% for p in orbit %}
+    <circle class="node" cx="{{ p.x }}" cy="{{ p.y }}" r="{{ 17 if p.kind == 'agent' else 13 }}" stroke-opacity="{{ 0.9 if p.kind == "agent" else 0.45 }}"/>
+    {% if p.kind == "agent" %}<text class="ini" x="{{ p.x }}" y="{{ p.y + 4 }}" text-anchor="middle" font-size="13">{{ p.initial }}</text>
+    {% else %}<use class="svc" href="#i-{{ p.provider }}" x="{{ p.x - 7 }}" y="{{ p.y - 7 }}" width="14" height="14"/>{% endif %}
+    <text class="lbl" x="{{ p.x }}" y="{{ p.y + (32 if p.y > 150 else -24) }}" text-anchor="middle" font-size="11">{{ p.label }}</text>
+    {% endfor %}
+  </svg>
+</section>
+
+<div class="grid stats section">
+  <div class="card stat"><div class="n">{{ agents_active }}</div><div class="l">Active agents</div></div>
+  <div class="card stat"><div class="n">{{ connections|length }}</div><div class="l">Connected services</div></div>
+  <div class="card stat"><div class="n">{{ calls_7d }}</div><div class="l">Tool calls this week</div></div>
+  <div class="card stat"><div class="n">{{ denied_7d }}</div><div class="l">Blocked attempts this week</div></div>
+</div>
+
+<div class="grid grid-2 section">
+  <div class="card">
+    <div class="card-head"><h2>Recent activity</h2><a class="btn btn-sm" href="/portal/activity">See all</a></div>
+    {% if events %}
+    <div class="timeline">{% for e in events %}<div class="event {{ e.kind }}"><span class="dot"></span><div>{{ e.text }}</div><time datetime="{{ e.iso }}">{{ e.when }}</time></div>{% endfor %}</div>
+    {% else %}<div class="empty"><h3>Quiet so far</h3><p>Agent sign-ins and tool calls will appear here.</p></div>{% endif %}
+  </div>
+  <div class="card">
+    <div class="card-head"><h2>Agents</h2><a class="btn btn-sm" href="/portal/agents">Manage</a></div>
+    {% if agents %}
+    <div class="rows">{% for a in agents[:6] %}
+      <a class="row" href="/portal/agents/{{ a.id }}">{{ agent_tile(a.name) }}<div class="grow"><div class="title">{{ a.name }}</div><div class="sub">{{ a.services or "No services yet" }}</div></div>
+      <span class="pill {{ 'ok' if a.active else 'bad' }}">{{ "Active" if a.active else "Signed out" }}</span></a>
+    {% endfor %}</div>
+    {% else %}<div class="empty"><h3>No agents yet</h3><p>Add the URL above to Claude Duet, OpenAI Dots or Meta Muse and approve it.</p></div>{% endif %}
+  </div>
+</div>
+{% endblock %}

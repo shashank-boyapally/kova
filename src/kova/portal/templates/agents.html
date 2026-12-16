@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "_macros.html" import copy_field, agent_tile, provider_tile %}
+{% block content %}
+<div class="head">
+  <div><h1>Agents</h1><p>Each agent has its own sign-in. Choose which of your services it can reach; changes apply on its very next request.</p></div>
+</div>
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Connect an agent</h2>
+    <ol class="steps">
+      <li><span>In Claude Duet, OpenAI Dots or Meta Muse, add a remote MCP server with this address:</span></li>
+    </ol>
+    <div class="u-stepcopy">{{ copy_field(mcp_url, "Copy") }}</div>
+    <ol class="steps u-count1">
+      <li><span>Sign in on the Kova page that opens, then choose what it may use.</span></li>
+      <li><span>Ask it to run <code>kova_whoami</code> to confirm.</span></li>
+    </ol>
+  </div>
+  <div class="card">
+    <h2>Agent for a script or tool</h2>
+    <p class="mute u-mt8">For clients without MCP sign-in. You'll get a token to paste in.</p>
+    <form method="post" action="/portal/agents" class="stack u-gap0 u-mt14">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field">Name<input type="text" name="name" maxlength="100" required placeholder="e.g. Nightly report"></label>
+      <button class="btn btn-primary"><svg width="16" height="16"><use href="#i-plus"/></svg>Create agent</button>
+    </form>
+  </div>
+</div>
+
+<div class="section">
+  {% if agents %}
+  <div class="grid grid-2">
+    {% for a in agents %}
+    <article class="card agent-card">
+      <div class="agent-top">
+        {{ agent_tile(a.name) }}
+        <div class="grow"><h3>{{ a.name }}</h3><div class="mute small">{{ a.via }} · {{ a.last_used }}</div></div>
+        <span class="pill {{ 'ok' if a.active else 'bad' }}">{{ "Active" if a.active else "Signed out" }}</span>
+      </div>
+      <div class="grants">
+        {% for c in connections %}
+        <form class="grant js-toggle" method="post" action="/portal/agents/{{ a.id }}/grants" data-label="{{ c.name }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="provider" value="{{ c.provider }}">
+          <span class="who">{{ provider_tile(c.provider) }}{{ c.name }}</span>
+          <label class="switch"><span class="sr">Let {{ a.name }} use {{ c.name }}</span>
+            <input type="checkbox" name="on" value="1" {% if c.provider in a.granted %}checked{% endif %} {% if not a.active %}disabled{% endif %}></label>
+          <noscript><button class="btn btn-sm">Save</button></noscript>
+        </form>
+        {% else %}
+        <p class="mute small">Connect a service first, then switch it on here.</p>
+        {% endfor %}
+      </div>
+      <div class="actions"><a class="btn btn-sm" href="/portal/agents/{{ a.id }}">Details</a></div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="card empty"><h3>No agents yet</h3><p>Connect one with the address above.</p></div>
+  {% endif %}
+</div>
+{% endblock %}

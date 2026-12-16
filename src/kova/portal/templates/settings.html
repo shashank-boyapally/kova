@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "_macros.html" import copy_field %}
+{% block content %}
+<div class="head"><div><h1>Settings</h1></div></div>
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Change password</h2>
+    <p class="mute u-mt6">Used to sign in here and to approve agents. Changing it signs out your other browsers.</p>
+    <form method="post" action="/portal/settings/password" class="u-mt14">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="email" name="username" value="{{ user.email }}" autocomplete="username" hidden>
+      <label class="field">Current password<input type="password" name="current" autocomplete="current-password" required></label>
+      <label class="field">New password<input type="password" name="new" autocomplete="new-password" minlength="12" required></label>
+      <button class="btn btn-primary">Update password</button>
+    </form>
+  </div>
+  <div class="stack">
+    <div class="card"><h2>Your Kova</h2>
+      <p class="mute u-m-6-14">The address agents connect to.</p>{{ copy_field(mcp_url, "Copy") }}
+      <p class="mute small u-mt14">Signed in as {{ user.email }} · Kova {{ version }}</p>
+      <form method="post" action="/portal/logout" class="mobile-only u-mt14"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm">Sign out</button></form></div>
+    <div class="card"><h2>Browsers</h2><p class="mute u-mt6">Sign out of the portal on every device, including this one.</p>
+      <form method="post" action="/portal/settings/sessions" data-confirm="Sign out everywhere?" data-detail="You'll need to sign in again on every browser. Agents are not affected." data-action="Sign out">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-danger">Sign out all browsers</button></form></div>
+  </div>
+</div>
+{% endblock %}

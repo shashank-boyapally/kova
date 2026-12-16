@@ -7,11 +7,10 @@ The flow is started by ``kova connect`` (later: the portal), which creates a one
 
 from __future__ import annotations
 
-import html
 from collections.abc import Mapping
 
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 
 from kova.config import Settings
@@ -26,16 +25,13 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
 }
 
-_INVALID = "This connect link is invalid, already used, or expired. Create a new one with kova connect."
+_INVALID = "This connect link is invalid, already used, or expired. Start again from Kova's Connections page."
 
 
-def _page(status: int, title: str, message: str) -> HTMLResponse:
-    body = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Kova · {html.escape(title)}</title>
-<style>body{{font:17px/1.5 system-ui,sans-serif;max-width:36rem;margin:15vh auto;padding:0 1.25rem}}
-h1{{font-size:1.6rem;margin:0 0 .5rem}}</style></head>
-<body><h1>{html.escape(title)}</h1><p>{html.escape(message)}</p></body></html>"""
-    return HTMLResponse(body, status_code=status, headers=SECURITY_HEADERS)
+def _page(status: int, title: str, text: str) -> Response:
+    from kova.portal.render import message
+
+    return message(title, text, status=status, link="/portal/connections", link_label="Back to Kova")
 
 
 def redirect_uri(settings: Settings, provider: str) -> str:
@@ -85,8 +81,7 @@ def connect_routes(settings: Settings, store: Store, connectors: Mapping[str, OA
         return _page(
             200,
             f"{name} connected",
-            f"Kova is now connected to {name}{who}. No agent can use it until you grant access "
-            "(kova grant add <agent> " + provider + "). You can close this tab.",
+            f"Kova is now connected to {name}{who}. No agent can use it until you switch it on for that agent.",
         )
 
     return [

@@ -1,0 +1,5 @@
+{% extends "auth_base.html" %}
+{% block content %}
+<h1>{{ heading }}</h1>
+<div class="card"><p>{{ text }}</p>{% if link %}<a class="btn btn-primary btn-block" href="{{ link }}">{{ link_label }}</a>{% endif %}</div>
+{% endblock %}

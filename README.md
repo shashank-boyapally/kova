@@ -25,9 +25,11 @@ Meta Muse  ──┘  (one URL, one        └─▶ Slack
   log. See [docs/architecture.md](docs/architecture.md#post-quantum-by-default).
 - **Easy to self-host.** One container, SQLite by default, Postgres when you want it.
 
+![Kova portal overview](docs/images/portal-overview.png)
+
 > **Status: early (v0.1).** The MCP server, agent sign-in (OAuth 2.1), per-agent grants,
-> the post-quantum credential vault and the Gmail, Google Drive and Slack connectors work
-> today. The web portal is next — see the [roadmap](docs/architecture.md#roadmap).
+> the post-quantum credential vault, the Gmail, Google Drive and Slack connectors and the
+> web portal work today — see the [roadmap](docs/architecture.md#roadmap).
 
 ## Quick start
 
@@ -40,6 +42,23 @@ docker compose up -d
 docker compose exec kova kova user create you@example.com
 docker compose exec -it kova kova user set-password you@example.com   # used to approve agents
 ```
+
+Then open `http://localhost:8080` and sign in.
+
+## The portal
+
+Everything you can do from the CLI, in the browser: connect Gmail, Drive and Slack; switch
+each agent's access to each service on or off (it applies on the agent's next request);
+create tokens for scripts; sign an agent out everywhere; and read a plain-language activity
+log ("Meta Muse was blocked from Gmail · search messages"). Dark and light themes follow
+your system; it works on a phone.
+
+![Agents and their access](docs/images/portal-agents.png)
+
+Under the hood: server-rendered pages with a few lines of script and no build step; Argon2id
+sign-in with throttling; sessions stored only as hashes (12 h idle, 7 days max, all ended on
+password change); a CSRF token on every change; a strict Content-Security-Policy with no
+inline script or style; and every page checks that what you touch is yours.
 
 ### Connect an agent
 

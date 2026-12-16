@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% from "_macros.html" import copy_field, agent_tile, provider_tile %}
+{% block content %}
+<div class="head">
+  <div class="u-hrow u-gap16">{{ agent_tile(agent.name) }}<div><h1>{{ agent.name }}</h1><p class="u-mt4">{{ via }} · created {{ created }}</p></div></div>
+  <span class="pill {{ 'ok' if active else 'bad' }}">{{ "Active" if active else "Signed out" }}</span>
+</div>
+
+{% if new_token %}
+<div class="card u-mb20">
+  <h2>Your new token</h2>
+  <p class="mute u-mt6">Copy it now; Kova keeps only a hash and can't show it again. Send it as <code>Authorization: Bearer …</code></p>
+  {{ copy_field(new_token, "Copy token", secret=True) }}
+</div>
+{% endif %}
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Access</h2>
+    <p class="mute u-mt6">Services this agent can use.</p>
+    <div class="grants u-flat">
+      {% for c in connections %}
+      <form class="grant js-toggle" method="post" action="/portal/agents/{{ agent.id }}/grants" data-label="{{ c.name }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="provider" value="{{ c.provider }}">
+        <span class="who">{{ provider_tile(c.provider) }}<span>{{ c.name }}<br><span class="mute small">{{ c.account or "" }}</span></span></span>
+        <label class="switch"><span class="sr">Let {{ agent.name }} use {{ c.name }}</span>
+          <input type="checkbox" name="on" value="1" {% if c.provider in granted %}checked{% endif %} {% if not active %}disabled{% endif %}></label>
+        <noscript><button class="btn btn-sm">Save</button></noscript>
+      </form>
+      {% else %}<p class="mute">No services connected yet. <a href="/portal/connections" class="u-acc">Connect one</a>.</p>{% endfor %}
+    </div>
+  </div>
+  <div class="card">
+    <h2>Static token</h2>
+    <p class="mute u-mt6">For scripts and clients without MCP sign-in.</p>
+    {% if active %}
+    <form method="post" action="/portal/agents/{{ agent.id }}/tokens" class="u-mt14">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="field">Label<input type="text" name="label" maxlength="100" placeholder="e.g. laptop"></label>
+      <label class="field">Expires
+        <select name="ttl_days"><option value="30">In 30 days</option><option value="90">In 90 days</option><option value="365">In a year</option><option value="0">Never</option></select></label>
+      <button class="btn btn-primary">Create token</button>
+    </form>
+    {% else %}<p class="mute">This agent is signed out.</p>{% endif %}
+  </div>
+</div>
+
+<div class="card section">
+  <div class="card-head"><h2>Sign-ins and tokens</h2></div>
+  {% if tokens %}
+  <div class="scroll"><table class="plain">
+    <thead><tr><th>Token</th><th>Created</th><th>Expires</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+    <tbody>{% for t in tokens %}<tr>
+      <td><span class="mono">{{ t.id[:8] }}…</span> <span class="mute small">{{ t.label or "" }}</span></td>
+      <td class="mute">{{ t.created }}</td><td class="mute">{{ t.expires }}</td><td class="mute">{{ t.last_used }}</td>
+      <td><span class="pill {{ t.state_kind }}">{{ t.state }}</span></td>
+      <td>{% if t.state == "Active" %}<form method="post" action="/portal/agents/{{ agent.id }}/tokens/{{ t.id }}/revoke" data-confirm="Revoke this token?" data-detail="Anything using it stops working right away." data-action="Revoke">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm btn-danger">Revoke</button></form>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="mute">No tokens yet.</p>{% endif %}
+</div>
+
+{% if active %}
+<div class="card section danger-zone">
+  <div class="card-head u-m0"><div><h2>Sign this agent out</h2><p class="mute u-mt6 u-mb0">Revokes every token and sign-in for {{ agent.name }}. Other agents keep working.</p></div>
+  <form method="post" action="/portal/agents/{{ agent.id }}/disable" data-confirm="Sign {{ agent.name }} out everywhere?" data-detail="It loses access immediately. To use it again, connect it as a new agent." data-action="Sign out">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-danger">Sign out everywhere</button></form></div>
+</div>
+{% endif %}
+{% endblock %}

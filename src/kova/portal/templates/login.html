@@ -1,0 +1,15 @@
+{% extends "auth_base.html" %}
+{% block content %}
+<h1>Welcome back</h1>
+<p class="lede">Sign in to manage your agents and connections.</p>
+<div class="card">
+  {% if error %}<div class="notice bad" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" action="/portal/login">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="field">Email<input type="email" name="email" autocomplete="username" required value="{{ email }}" autofocus></label>
+    <label class="field">Password<input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="btn btn-primary btn-block">Sign in</button>
+  </form>
+</div>
+<p class="mute small u-center u-mt18">No password yet? Run <code>kova user set-password you@example.com</code> on the server.</p>
+{% endblock %}

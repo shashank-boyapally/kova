@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_macros.html" import provider_tile %}
+{% block content %}
+<div class="head"><div><h1>Connections</h1><p>Your accounts, connected once. Logins are sealed with post-quantum encryption, and no agent can use one until you switch it on for that agent.</p></div></div>
+<div class="grid grid-3">
+  {% for p in providers %}
+  <article class="card u-gridcol">
+    <div class="u-hrow">{{ provider_tile(p.provider) }}<div class="grow"><h3>{{ p.name }}</h3><div class="mute small">{{ p.blurb }}</div></div></div>
+    {% if p.connected %}
+      <div><span class="pill ok">Connected</span>{% if p.account %}<div class="small u-mt8 u-wrap">{{ p.account }}</div>{% endif %}
+      <div class="mute small">Used by {{ p.agents }} agent{{ "s" if p.agents != 1 }} · updated {{ p.updated }}</div></div>
+      <div class="actions">
+        <form method="post" action="/portal/connections/{{ p.provider }}/connect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm">Reconnect</button></form>
+        <form method="post" action="/portal/connections/{{ p.provider }}/disconnect" data-confirm="Disconnect {{ p.name }}?" data-detail="Kova deletes the login, revokes it at {{ p.name }}, and every agent loses access." data-action="Disconnect">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm btn-danger">Disconnect</button></form>
+      </div>
+    {% elif p.available %}
+      <div><span class="pill">Not connected</span></div>
+      <form method="post" action="/portal/connections/{{ p.provider }}/connect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-primary">Connect {{ p.name }}</button></form>
+    {% else %}
+      <div><span class="pill">Not set up on this server</span><p class="mute small u-mt10">The server admin needs to add an OAuth app first (see the README's Connectors section).</p></div>
+    {% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% endblock %}

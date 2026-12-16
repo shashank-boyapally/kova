@@ -295,7 +295,8 @@ async def test_cannot_grant_unconnected_services_or_other_users_agents(kova_serv
     req, csrf, _ = flow.consent_page(flow.authorize())
     flow.sign_in(req, csrf)
     csrf = _field(flow.browser.get(f"/oauth/consent?req={req}").text, "csrf")
-    assert flow.approve(req, csrf, grants=("gamma",)).status_code == 200  # re-shown with an error
+    bad = flow.approve(req, csrf, grants=("gamma",))
+    assert bad.status_code == 400 and "Pick from your connected services" in bad.text  # re-shown with an error
     assert "location" not in flow.approve(req, csrf, agent=eves_agent.id, grants=()).headers
 
 

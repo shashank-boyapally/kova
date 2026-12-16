@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{ csrf }}">
+<meta name="color-scheme" content="dark light">
+<title>{{ title }} · Kova</title>
+<link rel="stylesheet" href="/static/portal.css?v={{ version }}">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+{% include "_icons.html" %}
+<div class="shell">
+  <aside class="side">
+    <a class="brand" href="/portal"><svg><use href="#i-logo"/></svg><b>Kova</b></a>
+    <nav class="nav" aria-label="Main">
+      {% for href, icon, label in [("/portal", "overview", "Overview"), ("/portal/agents", "agents", "Agents"), ("/portal/connections", "connections", "Connections"), ("/portal/activity", "activity", "Activity"), ("/portal/settings", "settings", "Settings")] %}
+      <a href="{{ href }}"{% if section == icon %} aria-current="page"{% endif %}><svg><use href="#i-{{ icon }}"/></svg>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <div class="me">
+      <span class="email">{{ user.email }}</span>
+      <form method="post" action="/portal/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm">Sign out</button></form>
+    </div>
+  </aside>
+  <main class="main" id="main">
+    {% if notice %}<div class="notice {{ notice.kind }}" role="status">{{ notice.text }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+<dialog id="confirm"><h2></h2><p class="mute"></p><div class="actions"><button class="btn cancel" type="button">Cancel</button><button class="btn btn-danger go" type="button">Confirm</button></div></dialog>
+<script src="/static/portal.js?v={{ version }}" defer></script>
+</body>
+</html>

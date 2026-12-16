@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>{{ title }} · Kova</title>
+<link rel="stylesheet" href="/static/portal.css?v={{ version }}">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+{% include "_icons.html" %}
+<main class="auth">
+  <div class="auth-card">
+    <div class="brand"><svg><use href="#i-logo"/></svg><b>Kova</b></div>
+    {% block content %}{% endblock %}
+  </div>
+</main>
+</body>
+</html>

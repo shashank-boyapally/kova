@@ -1,0 +1,23 @@
+{% extends "auth_base.html" %}
+{% block content %}
+<h1>Allow this agent?</h1>
+<p class="lede">Signed in as {{ user_email }}</p>
+<div class="card">
+  {% include "_appbox.html" %}
+  {% if error %}<div class="notice bad" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" action="/oauth/consent">
+    <input type="hidden" name="req" value="{{ req }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="field">Sign it in as
+      <select id="agent" name="agent"><option value="new">New agent: {{ client_name or "Agent" }}</option>
+      {% for a in agents %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select></label>
+    <div class="field u-mb8">Let it use</div>
+    <div class="choice">
+      {% for c in connections %}<label class="check"><input type="checkbox" name="grant" value="{{ c.provider }}"> <span>{{ c.name }}{% if c.account %} <span class="mute small">· {{ c.account }}</span>{% endif %}</span></label>
+      {% else %}<p class="mute small">You haven't connected any services yet. You can do that later in the portal.</p>{% endfor %}
+    </div>
+    <p class="mute small">An existing agent keeps the access it already has. You can change access or sign the agent out at any time.</p>
+    <div class="actions u-mt16"><button class="btn btn-primary u-flex1" name="action" value="approve">Allow</button>
+    <button class="btn" name="action" value="deny">Deny</button></div>
+  </form>
+</div>
+{% endblock %}

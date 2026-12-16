@@ -180,6 +180,12 @@ kova/
 │   │   ├── provider.py    # OAuth 2.1 server: clients, codes, rotating refresh tokens
 │   │   ├── consent.py     # /oauth/consent: sign in, pick agent + services, approve
 │   │   └── limiter.py     # sign-in throttling
+│   ├── portal/
+│   │   ├── routes.py      # pages and actions (session + CSRF on every change)
+│   │   ├── render.py      # Jinja2 (autoescaped) + security headers
+│   │   ├── describe.py    # audit events in plain language
+│   │   ├── templates/     # server-rendered pages
+│   │   └── static/        # portal.css, portal.js (progressive enhancement only)
 │   ├── connectors/
 │   │   ├── base.py        # Connector base class, @tool decorator, registry
 │   │   ├── oauth.py       # consent URL, code exchange, refresh, revoke, API calls
@@ -214,7 +220,9 @@ kova/
 4. **OAuth 2.1 authorization server** for Duet/Dots/Muse: dynamic registration, PKCE,
    consent screen that binds the client to an agent, rotating refresh tokens with reuse
    detection. *Done.* Later: Client ID Metadata Documents, passkeys.
-5. **Portal.** Log in, connect providers, toggle agent ↔ connector grants,
-   revoke agents, view audit log.
+5. **Portal.** Sign in, connect providers, toggle agent ↔ connector grants live, issue
+   and revoke tokens, sign agents out, plain-language activity log, change password; the
+   consent screen shares its look and skips the password when you're already signed in.
+   *Done.*
 
 Out of scope for v1: a shared browser for agents.

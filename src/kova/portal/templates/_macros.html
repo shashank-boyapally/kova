@@ -1,0 +1,12 @@
+{% macro provider_tile(provider, size="") -%}
+<span class="tile {{ provider }}" aria-hidden="true"><svg><use href="#i-{{ provider if provider in ('gmail','gdrive','slack') else 'connections' }}"/></svg></span>
+{%- endmacro %}
+
+{% macro agent_tile(name) -%}
+<span class="tile agent" aria-hidden="true">{{ (name or "?")[:1] | upper }}</span>
+{%- endmacro %}
+
+{% macro copy_field(value, label="Copy", secret=False) -%}
+<div class="copy{% if secret %} secret{% endif %}"><code>{{ value }}</code>
+<button type="button" class="btn btn-sm" data-copy="{{ value }}"><svg width="15" height="15"><use href="#i-copy"/></svg>{{ label }}</button></div>
+{%- endmacro %}
