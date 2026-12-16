@@ -78,8 +78,15 @@ kova_at_<16 hex token id>_<43 char urlsafe secret>
 4. Connecting grants nothing: an agent sees the provider only after `kova grant add`.
 5. During tool calls, expired access tokens are refreshed (or once on a `401`) and the
    new tokens re-sealed, through the same grant check as reading them.
-6. Agent-supplied ids are validated before they go into provider URL paths, and provider
-   content is returned as data with an explicit "untrusted" note in each tool description.
+6. Agent-supplied ids are validated before they go into provider URL paths; email headers
+   are built with the standard library (newlines in headers are refused); provider content
+   is returned as data with an explicit "untrusted" note in each read tool's description.
+
+**Kova is a gateway, not a policy engine.** A grant gives an agent everything the
+connector offers. Whether a given send, share or trash is wise is the agent's decision with
+its user; Kova supports it by labelling every tool with MCP's `readOnlyHint` and
+`destructiveHint`. Kova's own job is the boundary: which agent can reach which of the
+user's accounts, with credentials no agent ever sees, and an audit trail.
 
 ## Connecting agents
 
@@ -177,10 +184,9 @@ kova/
      Bump the vault blob version so old seals still open, then `kova keys rotate`.
      Check whether Caddy and agent clients support an ML-KEM-1024 TLS group before
      claiming it for HTTPS.
-3. **First connectors: Gmail, Google Drive, Slack.** Read-only tools; OAuth connect flow
-   with PKCE and single-use sealed connect requests; automatic token refresh; revocation
-   at the provider on disconnect. *Done.* Next: write tools behind a separate per-grant
-   "can write" toggle.
+3. **First connectors: Gmail, Google Drive, Slack.** Read and write tools for Gmail and
+   Drive, read tools for Slack; OAuth connect flow with PKCE and single-use sealed connect
+   requests; automatic token refresh; revocation at the provider on disconnect. *Done.*
 4. **OAuth 2.1 authorization server** for Duet/Dots/Muse, with a consent
    screen that binds the client to an agent.
 5. **Portal.** Log in, connect providers, toggle agent ↔ connector grants,

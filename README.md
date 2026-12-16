@@ -26,7 +26,7 @@ Meta Muse  ──┘  (one URL, one        └─▶ Slack
 - **Easy to self-host.** One container, SQLite by default, Postgres when you want it.
 
 > **Status: early (v0.1).** The MCP server, per-agent token/grant enforcement, the
-> post-quantum credential vault and read-only Gmail, Google Drive and Slack connectors work
+> post-quantum credential vault and the Gmail, Google Drive and Slack connectors work
 > today. The OAuth login flow for agents and the web portal are next — see the
 > [roadmap](docs/architecture.md#roadmap).
 
@@ -67,11 +67,11 @@ uv run kova serve            # http://127.0.0.1:8080
 
 ## Connectors
 
-| Provider | Name | Tools (all read-only) | Access requested |
+| Provider | Name | Tools | Access requested |
 |---|---|---|---|
-| Gmail | `gmail` | `gmail_search_messages`, `gmail_read_message` | `gmail.readonly` |
-| Google Drive | `gdrive` | `gdrive_search_files`, `gdrive_read_file` (Docs → text, Sheets → CSV) | `drive.readonly` |
-| Slack | `slack` | `slack_search_messages`, `slack_list_channels`, `slack_read_channel` | user token: `search:read`, `channels:*`, `groups:*`, `im:history`, `mpim:history`, `users:read` |
+| Gmail | `gmail` | search, read, **send** (incl. replies in thread), create draft, list labels, change labels (archive, mark read, star), trash | `gmail.modify` (everything except permanent deletion) |
+| Google Drive | `gdrive` | search, read (Docs → text, Sheets → CSV), **create file** (optionally as a Google Doc/Sheet), create folder, replace file content, rename/move, trash, share | `drive` |
+| Slack | `slack` | search messages, list channels, read channel | user token: `search:read`, `channels:*`, `groups:*`, `im:history`, `mpim:history`, `users:read` |
 
 Each self-hosted Kova uses **its own** OAuth apps, so your data never passes through
 anyone else's app. Kova only offers a connector once its app is configured.
@@ -109,10 +109,13 @@ post-quantum vault and refreshed automatically; agents only ever see tool result
 `kova connection remove --user you@example.com gmail` deletes the login, drops every agent's
 grant to it, and revokes it at Google/Slack.
 
-> **Prompt injection.** Email, documents and chat messages are written by other people and
-> can contain instructions aimed at your agent. Tool descriptions tell agents to treat this
-> content as data, but that is a mitigation, not a guarantee: grant agents only the
-> connectors they need. Write tools will be a separate, explicit toggle.
+> **Kova is a gateway.** A grant gives an agent the connector's full toolset; deciding
+> whether an action is wise (sending that email, sharing that file) is the agent's job, with
+> its user. Kova helps agents do that job: every tool carries MCP's `readOnlyHint` /
+> `destructiveHint`, so clients that confirm risky actions know which ones those are, and
+> read tools note that email, files and messages are untrusted content that may contain
+> instructions. What Kova *does* enforce is who can reach what: per-agent tokens and
+> grants, sealed credentials, and an audit trail of every call.
 
 ## Managing access
 

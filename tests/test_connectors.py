@@ -275,3 +275,128 @@ async def test_remove_connection_revokes_at_provider_and_drops_grants(kova: Runn
     async with mcp_client(kova.mcp_url, token) as client:
         names = {t.name for t in (await client.list_tools()).tools}
     assert names == {"kova_whoami"}
+
+
+# ── write tools (Kova is a gateway: the grant gives the full toolset) ──────
+
+
+def _raw_email(message: dict) -> str:
+    import base64
+
+    return base64.urlsafe_b64decode(message["raw"] + "==").decode()
+
+
+async def test_tools_are_labelled_for_agents(kova: RunningKova, store: Store, providers: FakeProviders):
+    ada = await store.create_user("ada@example.com")
+    await _connect(kova, store, providers, ada.id, "gmail", GMAIL_SCOPE)
+    token = await _agent_with(store, ada.id, "gmail")
+    async with mcp_client(kova.mcp_url, token) as client:
+        tools = {t.name: t.annotations for t in (await client.list_tools()).tools}
+    assert tools["gmail_search_messages"].read_only_hint is True
+    assert tools["gmail_send_message"].read_only_hint is False and tools["gmail_send_message"].destructive_hint
+    assert tools["gmail_trash_message"].destructive_hint is True
+    assert tools["gmail_create_draft"].read_only_hint is False and tools["gmail_create_draft"].destructive_hint is False
+
+
+async def test_gmail_send_reply_draft_labels_trash(kova: RunningKova, store: Store, providers: FakeProviders):
+    ada = await store.create_user("ada@example.com")
+    await _connect(kova, store, providers, ada.id, "gmail", GMAIL_SCOPE)
+    token = await _agent_with(store, ada.id, "gmail")
+    async with mcp_client(kova.mcp_url, token) as client:
+        sent = await client.call_tool(
+            "gmail_send_message",
+            {
+                "to": ["Bob <bob@example.com>"],
+                "subject": "Re: Hello m1",
+                "body": "Thanks!",
+                "reply_to_message_id": "m1",
+            },
+        )
+        assert sent.structured_content["status"] == "sent", sent.content
+        draft = await client.call_tool(
+            "gmail_create_draft",
+            {"to": ["carol@example.com"], "subject": "Plan", "body": "Draft body", "cc": ["d@x.io"]},
+        )
+        assert draft.structured_content["draft_id"] == "draft1"
+        archived = await client.call_tool("gmail_modify_labels", {"message_id": "m1", "remove_label_ids": ["INBOX"]})
+        assert "INBOX" not in archived.structured_content["labels"]
+        trashed = await client.call_tool("gmail_trash_message", {"message_id": "m1"})
+        assert trashed.structured_content["status"] == "trashed"
+        labels = await client.call_tool("gmail_list_labels", {})
+        assert labels.structured_content["labels"][0]["id"] == "INBOX"
+
+    [reply] = providers.sent
+    assert reply["threadId"] == "t"
+    raw = _raw_email(reply)
+    assert "To: Bob <bob@example.com>" in raw and "Subject: Re: Hello m1" in raw
+    assert "In-Reply-To: <m1@mail.example>" in raw and "Thanks!" in raw
+    raw_draft = _raw_email(providers.drafts[0]["message"])
+    assert "Cc: d@x.io" in raw_draft and "threadId" not in providers.drafts[0]["message"]
+
+
+async def test_gmail_rejects_header_injection(kova: RunningKova, store: Store, providers: FakeProviders):
+    ada = await store.create_user("ada@example.com")
+    await _connect(kova, store, providers, ada.id, "gmail", GMAIL_SCOPE)
+    token = await _agent_with(store, ada.id, "gmail")
+    async with mcp_client(kova.mcp_url, token) as client:
+        smuggled = await client.call_tool(
+            "gmail_send_message", {"to": ["a@example.com"], "subject": "hi\r\nBcc: evil@example.com", "body": "x"}
+        )
+        bad_to = await client.call_tool("gmail_send_message", {"to": ["not-an-address"], "subject": "s", "body": "x"})
+    assert smuggled.is_error and bad_to.is_error
+    assert providers.sent == []
+
+
+async def test_connection_with_old_narrower_scopes_must_reconnect(kova: RunningKova, store: Store, providers):
+    ada = await store.create_user("ada@example.com")
+    providers.valid_tokens.add("old-token")
+    old_creds = {"access_token": "old-token", "scope": "https://www.googleapis.com/auth/gmail.readonly"}
+    await store.save_connection(ada.id, "gmail", old_creds, "ada@gmail.example")
+    token = await _agent_with(store, ada.id, "gmail")
+    async with mcp_client(kova.mcp_url, token) as client:
+        result = await client.call_tool("gmail_search_messages", {"query": "x"})
+    assert result.is_error and "reconnect" in result.content[0].text
+
+
+async def test_drive_write_tools(kova: RunningKova, store: Store, providers: FakeProviders):
+    ada = await store.create_user("ada@example.com")
+    await _connect(kova, store, providers, ada.id, "gdrive", DRIVE_SCOPE)
+    token = await _agent_with(store, ada.id, "gdrive")
+    async with mcp_client(kova.mcp_url, token) as client:
+        created = await client.call_tool("gdrive_create_file", {"name": "notes.md", "content": "# Hi\nthere"})
+        assert created.structured_content["id"] == "new1", created.content
+        sheet = await client.call_tool(
+            "gdrive_create_file",
+            {"name": "data", "content": "a,b\n1,2", "mime_type": "text/csv", "as_google_doc": True},
+        )
+        assert sheet.structured_content["mimeType"] == "application/vnd.google-apps.spreadsheet"
+        binary = await client.call_tool("gdrive_create_file", {"name": "x", "content": "x", "mime_type": "image/png"})
+        assert binary.is_error
+
+        folder = await client.call_tool("gdrive_create_folder", {"name": "Reports"})
+        assert folder.structured_content["mimeType"] == "application/vnd.google-apps.folder"
+
+        updated = await client.call_tool("gdrive_update_file", {"file_id": "txt", "content": "new text"})
+        assert updated.structured_content["id"] == "txt"
+        native = await client.call_tool("gdrive_update_file", {"file_id": "d1", "content": "x"})
+        assert native.is_error and "create a new file" in native.content[0].text
+
+        moved = await client.call_tool(
+            "gdrive_move_file", {"file_id": "txt", "new_name": "n2.txt", "to_folder_id": "B"}
+        )
+        assert moved.structured_content["name"] == "n2.txt"
+        trashed = await client.call_tool("gdrive_trash_file", {"file_id": "txt"})
+        assert trashed.structured_content["status"] == "trashed"
+
+        shared = await client.call_tool(
+            "gdrive_share_file", {"file_id": "txt", "email": "bob@example.com", "role": "commenter"}
+        )
+        assert shared.structured_content["role"] == "commenter"
+        bad_role = await client.call_tool("gdrive_share_file", {"file_id": "txt", "email": "b@x.io", "role": "owner"})
+        assert bad_role.is_error
+
+    multipart = providers.uploads[0]
+    assert multipart.url.params["uploadType"] == "multipart"
+    assert b'"name": "notes.md"' in multipart.content and b"# Hi\nthere" in multipart.content
+    move = [r for r in providers.calls("/drive/v3/files/txt?") if r.method == "PATCH" and "addParents" in r.url.params]
+    assert move[0].url.params["addParents"] == "B" and move[0].url.params["removeParents"] == "folderA"

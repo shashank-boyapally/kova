@@ -143,6 +143,10 @@ class OAuthConnector(Connector):
 
     async def _fresh_credentials(self, *, force_refresh: bool = False) -> dict[str, Any]:
         creds = await self.credentials()
+        if set(self.scopes) - set((creds.get("scope") or "").split()):
+            raise ToolError(
+                f"{self.display_name} was connected with fewer permissions than Kova now uses; reconnect it"
+            )
         if force_refresh or self._expired(creds):
             principal = current_principal()
             try:

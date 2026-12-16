@@ -17,8 +17,8 @@ import httpx
 CLIENT_ID = "test-client-id"
 CLIENT_SECRET = "test-client-secret"  # noqa: S105
 
-GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 SLACK_SCOPES = (
     "search:read,channels:read,channels:history,groups:read,groups:history,im:history,mpim:history,users:read"
 )
@@ -38,6 +38,10 @@ class FakeProviders:
     codes: dict[str, tuple[str | None, str]] = field(default_factory=dict)
     valid_tokens: set[str] = field(default_factory=set)
     refresh_tokens: set[str] = field(default_factory=set)
+    refresh_scopes: dict[str, str] = field(default_factory=dict)
+    sent: list[dict] = field(default_factory=list)
+    drafts: list[dict] = field(default_factory=list)
+    uploads: list[httpx.Request] = field(default_factory=list)
     issued: int = 0
     requests: list[httpx.Request] = field(default_factory=list)
     revoked: list[str] = field(default_factory=list)
@@ -88,6 +92,9 @@ class FakeProviders:
             return _json({"error": {"code": 401, "message": "Invalid Credentials"}}, 401)
         if host == "gmail.googleapis.com":
             return self._gmail(path.removeprefix("/gmail/v1/users/me"), request)
+        if host == "www.googleapis.com" and path.startswith("/upload/drive/v3"):
+            self.uploads.append(request)
+            return self._drive_upload(path.removeprefix("/upload/drive/v3"), request)
         if host == "www.googleapis.com":
             return self._drive(path.removeprefix("/drive/v3"), request)
         return httpx.Response(404)
@@ -110,13 +117,15 @@ class FakeProviders:
             if challenge is not None and computed != challenge:
                 return _json({"error": "invalid_grant", "error_description": "PKCE mismatch"}, 400)
             self.refresh_tokens.add("g-rt")
+            self.refresh_scopes["g-rt"] = scope
             return _json(
                 {"access_token": self._new_token("g"), "refresh_token": "g-rt", "expires_in": 3599, "scope": scope}
             )
         if form["grant_type"] == "refresh_token":
             if form.get("refresh_token") not in self.refresh_tokens:
                 return _json({"error": "invalid_grant"}, 400)
-            return _json({"access_token": self._new_token("g"), "expires_in": 3599, "scope": "kept"})
+            scope = self.refresh_scopes.get(form["refresh_token"], "")
+            return _json({"access_token": self._new_token("g"), "expires_in": 3599, "scope": scope})
         return _json({"error": "unsupported_grant_type"}, 400)
 
     def _gmail(self, path: str, request: httpx.Request) -> httpx.Response:
@@ -124,12 +133,27 @@ class FakeProviders:
             return _json({"emailAddress": "ada@gmail.example"})
         if path == "/messages":
             return _json({"messages": [{"id": "m1", "threadId": "t1"}, {"id": "m2", "threadId": "t2"}]})
+        if path == "/messages/send" and request.method == "POST":
+            self.sent.append(json.loads(request.content))
+            return _json({"id": "sent1", "threadId": self.sent[-1].get("threadId", "tnew")})
+        if path == "/drafts" and request.method == "POST":
+            self.drafts.append(json.loads(request.content))
+            return _json({"id": "draft1", "message": {"id": "dm1"}})
+        if path == "/labels":
+            return _json({"labels": [{"id": "INBOX", "name": "INBOX", "type": "system"}]})
+        if path == "/messages/m1/modify" and request.method == "POST":
+            change = json.loads(request.content)
+            labels = ["INBOX", "UNREAD"] + change["addLabelIds"]
+            return _json({"id": "m1", "labelIds": [lb for lb in labels if lb not in change["removeLabelIds"]]})
+        if path == "/messages/m1/trash" and request.method == "POST":
+            return _json({"id": "m1", "labelIds": ["TRASH"]})
         if path in ("/messages/m1", "/messages/m2"):
             mid = path.rsplit("/", 1)[1]
             headers = [
                 {"name": "From", "value": "Alice <alice@example.com>"},
                 {"name": "Subject", "value": f"Hello {mid}"},
                 {"name": "Date", "value": "Tue, 15 Dec 2026 10:00:00 +0000"},
+                {"name": "Message-ID", "value": f"<{mid}@mail.example>"},
                 {"name": "X-Secret-Header", "value": "should not be returned"},
             ]
             if request.url.params.get("format") == "metadata":
@@ -158,7 +182,7 @@ class FakeProviders:
     def _drive(self, path: str, request: httpx.Request) -> httpx.Response:
         if path == "/about":
             return _json({"user": {"emailAddress": "ada@gmail.example"}})
-        if path == "/files":
+        if path == "/files" and request.method == "GET":
             return _json({"files": [{"id": "d1", "name": "Plan", "mimeType": "application/vnd.google-apps.document"}]})
         if path == "/files/d1/export":
             return httpx.Response(200, text="The plan, as text.")
@@ -166,10 +190,30 @@ class FakeProviders:
             return _json({"id": "d1", "name": "Plan", "mimeType": "application/vnd.google-apps.document"})
         if path == "/files/img":
             return _json({"id": "img", "name": "photo.png", "mimeType": "image/png", "size": "1000"})
+        if path == "/files" and request.method == "POST":
+            meta = json.loads(request.content)
+            return _json({"id": "folder1", "name": meta["name"], "mimeType": meta.get("mimeType")})
+        if path == "/files/txt" and request.method == "PATCH":
+            body = json.loads(request.content or b"{}")
+            return _json({"id": "txt", "name": body.get("name", "notes.txt"), "parents": ["folderB"], **body})
+        if path == "/files/txt/permissions" and request.method == "POST":
+            perm = json.loads(request.content)
+            return _json({"id": "perm1", "role": perm["role"], "emailAddress": perm["emailAddress"]})
         if path == "/files/txt":
+            if request.url.params.get("fields") == "parents":
+                return _json({"parents": ["folderA"]})
             if request.url.params.get("alt") == "media":
                 return httpx.Response(200, text="notes " * 10)
             return _json({"id": "txt", "name": "notes.txt", "mimeType": "text/plain", "size": "60"})
+        return _json({"error": {"code": 404}}, 404)
+
+    def _drive_upload(self, path: str, request: httpx.Request) -> httpx.Response:
+        if path == "/files" and request.url.params.get("uploadType") == "multipart":
+            meta_part = request.content.split(b"\r\n\r\n", 1)[1].split(b"\r\n", 1)[0]
+            meta = json.loads(meta_part)
+            return _json({"id": "new1", "name": meta["name"], "mimeType": meta.get("mimeType", "text/plain")})
+        if path == "/files/txt" and request.url.params.get("uploadType") == "media":
+            return _json({"id": "txt", "name": "notes.txt", "mimeType": "text/plain"})
         return _json({"error": {"code": 404}}, 404)
 
     # ── Slack ────────────────────────────────────────────────────────────────

@@ -34,13 +34,30 @@ class ToolSpec:
     description: str | None
     title: str | None
     read_only: bool
+    destructive: bool
 
 
-def tool(*, description: str | None = None, title: str | None = None, read_only: bool = True) -> Callable:
-    """Mark a connector method as an MCP tool. Tools are read-only unless declared otherwise."""
+def tool(
+    *,
+    description: str | None = None,
+    title: str | None = None,
+    read_only: bool = True,
+    destructive: bool | None = None,
+) -> Callable:
+    """Mark a connector method as an MCP tool.
+
+    Kova is a gateway: it doesn't decide which actions an agent may take within a granted
+    connector. It does label each tool honestly with MCP's hints, so agents can ask their
+    user before anything destructive. Write tools are destructive unless declared additive.
+    """
 
     def decorate(fn: Callable) -> Callable:
-        fn.__kova_tool__ = ToolSpec(description=description, title=title, read_only=read_only)  # type: ignore[attr-defined]
+        fn.__kova_tool__ = ToolSpec(  # type: ignore[attr-defined]
+            description=description,
+            title=title,
+            read_only=read_only,
+            destructive=(not read_only) if destructive is None else destructive,
+        )
         return fn
 
     return decorate
@@ -104,7 +121,9 @@ class ToolRegistry:
                 name=name,
                 title=spec.title,
                 description=spec.description,
-                annotations=ToolAnnotations(read_only_hint=spec.read_only, destructive_hint=not spec.read_only),
+                annotations=ToolAnnotations(
+                    read_only_hint=spec.read_only, destructive_hint=spec.destructive, open_world_hint=True
+                ),
             )
 
     def _register(self, name: str, provider: str | None) -> None:
