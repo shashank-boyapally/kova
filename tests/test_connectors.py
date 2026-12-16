@@ -400,3 +400,59 @@ async def test_drive_write_tools(kova: RunningKova, store: Store, providers: Fak
     assert b'"name": "notes.md"' in multipart.content and b"# Hi\nthere" in multipart.content
     move = [r for r in providers.calls("/drive/v3/files/txt?") if r.method == "PATCH" and "addParents" in r.url.params]
     assert move[0].url.params["addParents"] == "B" and move[0].url.params["removeParents"] == "folderA"
+
+
+async def test_slack_write_tools(kova: RunningKova, store: Store, providers: FakeProviders):
+    ada = await store.create_user("ada@example.com")
+    await _connect(kova, store, providers, ada.id, "slack", SLACK_SCOPES)
+    token = await _agent_with(store, ada.id, "slack")
+    async with mcp_client(kova.mcp_url, token) as client:
+        tools = {t.name: t.annotations for t in (await client.list_tools()).tools}
+        assert tools["slack_send_message"].destructive_hint is True
+        assert (
+            tools["slack_add_reaction"].read_only_hint is False
+            and tools["slack_add_reaction"].destructive_hint is False
+        )
+        assert tools["slack_read_thread"].read_only_hint is True
+
+        reply = await client.call_tool("slack_send_message", {"channel_id": "C1", "text": "on it", "thread_ts": "2.0"})
+        assert reply.structured_content == {"channel_id": "C1", "ts": "9.9", "status": "sent"}, reply.content
+        bob = (await client.call_tool("slack_find_user", {"email": "bob@example.com"})).structured_content
+        assert bob["id"] == "U2" and bob["real_name"] == "Bob B"
+        dm = await client.call_tool("slack_send_direct_message", {"user_id": bob["id"], "text": "hi Bob"})
+        assert dm.structured_content["channel_id"] == "D9"
+        await client.call_tool("slack_update_message", {"channel_id": "C1", "ts": "9.9", "text": "done"})
+        await client.call_tool("slack_add_reaction", {"channel_id": "C1", "ts": "2.0", "emoji": ":white_check_mark:"})
+        deleted = await client.call_tool("slack_delete_message", {"channel_id": "C1", "ts": "9.9"})
+        assert deleted.structured_content["status"] == "deleted"
+        thread = (
+            await client.call_tool("slack_read_thread", {"channel_id": "C1", "thread_ts": "2.0"})
+        ).structured_content
+        assert thread["messages"][0]["text"] == "root"
+
+        refused = await client.call_tool("slack_delete_message", {"channel_id": "C1", "ts": "0.0"})
+        assert refused.is_error and "cant_delete_message" in refused.content[0].text
+        bad_ts = await client.call_tool("slack_send_message", {"channel_id": "C1", "text": "x", "thread_ts": "1.0&x=y"})
+        bad_emoji = await client.call_tool("slack_add_reaction", {"channel_id": "C1", "ts": "2.0", "emoji": "a b"})
+        empty = await client.call_tool("slack_send_message", {"channel_id": "C1", "text": ""})
+        assert bad_ts.is_error and bad_emoji.is_error and empty.is_error
+
+    assert providers.slack_posts == [
+        ("chat.postMessage", {"channel": "C1", "text": "on it", "thread_ts": "2.0"}),
+        ("conversations.open", {"users": "U2"}),
+        ("chat.postMessage", {"channel": "D9", "text": "hi Bob"}),
+        ("chat.update", {"channel": "C1", "ts": "9.9", "text": "done"}),
+        ("reactions.add", {"channel": "C1", "timestamp": "2.0", "name": "white_check_mark"}),
+        ("chat.delete", {"channel": "C1", "ts": "9.9"}),
+        ("chat.delete", {"channel": "C1", "ts": "0.0"}),
+    ]
+
+
+async def test_slack_connection_from_read_only_era_must_reconnect(kova: RunningKova, store: Store, providers):
+    ada = await store.create_user("ada@example.com")
+    providers.valid_tokens.add("xoxp-old")
+    await store.save_connection(ada.id, "slack", {"access_token": "xoxp-old", "scope": "search:read"}, "ada @ Acme")
+    token = await _agent_with(store, ada.id, "slack")
+    async with mcp_client(kova.mcp_url, token) as client:
+        result = await client.call_tool("slack_list_channels", {})
+    assert result.is_error and "reconnect" in result.content[0].text

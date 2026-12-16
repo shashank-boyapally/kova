@@ -71,7 +71,7 @@ uv run kova serve            # http://127.0.0.1:8080
 |---|---|---|---|
 | Gmail | `gmail` | search, read, **send** (incl. replies in thread), create draft, list labels, change labels (archive, mark read, star), trash | `gmail.modify` (everything except permanent deletion) |
 | Google Drive | `gdrive` | search, read (Docs → text, Sheets → CSV), **create file** (optionally as a Google Doc/Sheet), create folder, replace file content, rename/move, trash, share | `drive` |
-| Slack | `slack` | search messages, list channels, read channel | user token: `search:read`, `channels:*`, `groups:*`, `im:history`, `mpim:history`, `users:read` |
+| Slack | `slack` | search messages, list channels, read channel, read thread, find user by email, **send message** (incl. thread replies), send DM, edit message, delete message, add reaction (all as the user) | user token: `search:read`, `channels:read`, `channels:history`, `groups:read`, `groups:history`, `im:history`, `mpim:history`, `users:read`, `users:read.email`, `chat:write`, `reactions:write`, `im:write` |
 
 Each self-hosted Kova uses **its own** OAuth apps, so your data never passes through
 anyone else's app. Kova only offers a connector once its app is configured.

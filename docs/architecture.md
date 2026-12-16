@@ -184,8 +184,7 @@ kova/
      Bump the vault blob version so old seals still open, then `kova keys rotate`.
      Check whether Caddy and agent clients support an ML-KEM-1024 TLS group before
      claiming it for HTTPS.
-3. **First connectors: Gmail, Google Drive, Slack.** Read and write tools for Gmail and
-   Drive, read tools for Slack; OAuth connect flow with PKCE and single-use sealed connect
+3. **First connectors: Gmail, Google Drive, Slack.** Read and write tools for all three; OAuth connect flow with PKCE and single-use sealed connect
    requests; automatic token refresh; revocation at the provider on disconnect. *Done.*
 4. **OAuth 2.1 authorization server** for Duet/Dots/Muse, with a consent
    screen that binds the client to an agent.

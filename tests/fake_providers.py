@@ -19,8 +19,9 @@ CLIENT_SECRET = "test-client-secret"  # noqa: S105
 
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
-SLACK_SCOPES = (
-    "search:read,channels:read,channels:history,groups:read,groups:history,im:history,mpim:history,users:read"
+SLACK_SCOPES = ",".join(
+    ["search:read", "channels:read", "channels:history", "groups:read", "groups:history", "im:history"]
+    + ["mpim:history", "users:read", "users:read.email", "chat:write", "reactions:write", "im:write"]
 )
 
 
@@ -42,6 +43,7 @@ class FakeProviders:
     sent: list[dict] = field(default_factory=list)
     drafts: list[dict] = field(default_factory=list)
     uploads: list[httpx.Request] = field(default_factory=list)
+    slack_posts: list[tuple[str, dict]] = field(default_factory=list)
     issued: int = 0
     requests: list[httpx.Request] = field(default_factory=list)
     revoked: list[str] = field(default_factory=list)
@@ -240,6 +242,25 @@ class FakeProviders:
         )
 
     def _slack_api(self, method: str, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and method != "auth.test":
+            assert request.headers["content-type"].startswith("application/json")
+            payload = json.loads(request.content)
+            self.slack_posts.append((method, payload))
+            if method == "conversations.open":
+                return _json({"ok": True, "channel": {"id": "D9"}})
+            if method in ("chat.postMessage", "chat.update"):
+                return _json({"ok": True, "channel": payload["channel"], "ts": payload.get("ts", "9.9")})
+            if method in ("chat.delete", "reactions.add"):
+                if method == "chat.delete" and payload["ts"] == "0.0":
+                    return _json({"ok": False, "error": "cant_delete_message"})
+                return _json({"ok": True})
+            return _json({"ok": False, "error": "unknown_method"})
+        if method == "users.lookupByEmail":
+            if request.url.params.get("email") != "bob@example.com":
+                return _json({"ok": False, "error": "users_not_found"})
+            return _json({"ok": True, "user": {"id": "U2", "name": "bob", "profile": {"real_name": "Bob B"}}})
+        if method == "conversations.replies":
+            return _json({"ok": True, "messages": [{"user": "U2", "text": "root", "ts": "2.0"}], "has_more": False})
         if method == "auth.test":
             return _json({"ok": True, "user": "ada", "team": "Acme"})
         if method == "search.messages":
