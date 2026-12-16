@@ -77,7 +77,7 @@ class AgentToken(Base):
 
 
 class Connection(Base):
-    """A user's login to one provider. Credentials are added (encrypted) in the vault phase."""
+    """A user's login to one provider."""
 
     __tablename__ = "connections"
     __table_args__ = (UniqueConstraint("user_id", "provider"),)
@@ -86,6 +86,9 @@ class Connection(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     provider: Mapped[str] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    credentials: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    """Provider OAuth tokens, sealed by the vault (hybrid ML-KEM-768 + X25519, AES-256-GCM)."""
+    credentials_updated_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class Grant(Base):

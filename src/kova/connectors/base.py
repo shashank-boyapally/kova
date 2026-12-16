@@ -22,7 +22,8 @@ from typing import Any, ClassVar
 from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
-from kova.store import validate_provider
+from kova.auth import current_principal
+from kova.store import Store, StoreError, validate_provider
 
 CORE_PREFIX = "kova_"
 
@@ -47,6 +48,17 @@ def tool(*, description: str | None = None, title: str | None = None, read_only:
 class Connector:
     provider: ClassVar[str]
     display_name: ClassVar[str]
+    _store: Store | None = None
+
+    async def credentials(self) -> dict:
+        """The calling user's credentials for this provider, opened from the vault.
+
+        Only works inside a tool call by an agent that has been granted this provider.
+        """
+        principal = current_principal()
+        if principal is None or self._store is None:
+            raise StoreError("no authenticated agent")
+        return await self._store.credentials_for(principal, self.provider)
 
     def tools(self) -> Iterator[tuple[str, Callable[..., Any], ToolSpec]]:
         for attr in sorted(dir(type(self))):
@@ -62,8 +74,9 @@ class ToolRegistry:
     agents, because the access middleware only lets through names found here.
     """
 
-    def __init__(self, server: MCPServer) -> None:
+    def __init__(self, server: MCPServer, store: Store) -> None:
         self._server = server
+        self._store = store
         self._owner: dict[str, str | None] = {}
         self.connectors: dict[str, Connector] = {}
 
@@ -79,6 +92,7 @@ class ToolRegistry:
         if provider in self.connectors:
             raise ValueError(f"connector {provider!r} is already registered")
         self.connectors[provider] = connector
+        connector._store = self._store
         for name, fn, spec in connector.tools():
             self._register(name, provider)
             self._server.add_tool(

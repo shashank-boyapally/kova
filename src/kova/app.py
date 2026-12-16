@@ -34,7 +34,7 @@ def transport_security(settings: Settings) -> TransportSecuritySettings:
 def create_app(settings: Settings | None = None, *, connectors: Iterable[Connector] = ()) -> Starlette:
     settings = settings or Settings()
     db = Database(settings.database_url)
-    store = Store(db)
+    store = Store(db, settings.load_vault())  # refuses to start without a master key
     mcp = build_mcp_server(settings, store, connectors)
     mcp_app = mcp.streamable_http_app(
         streamable_http_path="/mcp",

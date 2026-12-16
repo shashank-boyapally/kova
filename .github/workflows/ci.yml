@@ -28,6 +28,7 @@ jobs:
       - run: docker build -t kova:ci .
       - name: Smoke test
         run: |
-          docker run -d --name kova -p 8080:8080 kova:ci
+          docker run -d --name kova -p 8080:8080 -e KOVA_MASTER_KEY="$(docker run --rm kova:ci keys generate 2>/dev/null)" kova:ci
           for i in $(seq 1 30); do curl -sf localhost:8080/healthz && break; sleep 1; done
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/mcp)" = 401
+          docker exec kova python -c "from cryptography.hazmat.primitives.asymmetric import mlkem; mlkem.MLKEM768PrivateKey.generate()"

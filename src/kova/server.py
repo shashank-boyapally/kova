@@ -36,7 +36,7 @@ def build_mcp_server(settings: Settings, store: Store, connectors: Iterable[Conn
             validate_token_resource=True,
         ),
     )
-    registry = ToolRegistry(server)
+    registry = ToolRegistry(server, store)
     server.middleware.append(AgentAccessMiddleware(store, registry))
 
     async def kova_whoami() -> dict[str, Any]:

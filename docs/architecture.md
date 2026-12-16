@@ -12,7 +12,7 @@ connectors the user has granted it.
                   kova_at_<id>_<secret>  │  2. load agent's grants       │──▶ GitHub API
                                          │  3. filter tools/list         │
        user ── browser ── /portal ──────▶│  4. gate tools/call           │
-                                         │  5. decrypt connector creds   │
+                                         │  5. open sealed creds (PQ)    │
                                          │  6. audit                     │
                                          └──────────── DB ───────────────┘
 ```
@@ -78,16 +78,45 @@ where the user picks (or creates) which **agent** the client is, and which
 connectors it gets. Every OAuth access token Kova issues is an ordinary agent
 token underneath, so revocation and grants work the same way.
 
-## Secrets at rest (phase 2)
+## Post-quantum by default
 
-- **Envelope encryption.** Each connection's OAuth tokens are encrypted with
-  AES-256-GCM under a per-connection data key; data keys are wrapped by a key
-  encryption key (`KOVA_MASTER_KEY`, or a KMS in later versions).
-- **AAD binding.** The ciphertext's associated data is `(connection id, user id,
-  provider)`, so a row's ciphertext cannot be copied onto another row.
-- **Key rotation** via a `key_id` column; old keys stay decrypt-only.
-- Provider refresh tokens never leave Kova; agents never see any provider
-  credential, only tool results.
+Kova is built so that recording its traffic or stealing its database today doesn't let a
+future quantum computer read users' connector logins ("harvest now, decrypt later").
+
+| Where               | What Kova uses                                                        | Quantum-safe because |
+|---------------------|-----------------------------------------------------------------------|----------------------|
+| Connector logins at rest | Hybrid KEM **ML-KEM-768 (FIPS 203) + X25519**, then **AES-256-GCM** | ML-KEM resists quantum attacks; AES-256 keeps ~128-bit security against Grover |
+| Traffic (HTTPS)     | TLS 1.3 with hybrid **X25519MLKEM768** key exchange (Caddy, `--profile tls`) | Same hybrid as browsers; classical clients fall back to X25519 |
+| Agent tokens        | 256-bit random secrets, stored as SHA-256                             | Hash preimages stay ~128-bit hard under Grover |
+| Signatures          | None. Agent tokens are opaque and checked in the database, never RSA/ECDSA-signed JWTs | Nothing for Shor's algorithm to forge |
+
+### The vault (`src/kova/vault.py`)
+
+- **One master key** (`KOVA_MASTER_KEY`, 32 random bytes from `kova keys generate`)
+  deterministically derives an X25519 key pair and an ML-KEM-768 key pair via HKDF.
+- **Sealing a secret** runs both KEMs against those public keys, then combines the two
+  shared secrets with HKDF-SHA256, salted with a hash of the whole transcript (both
+  ciphertexts, both public keys, the key id). The output key encrypts the secret with
+  AES-256-GCM. Every seal does a fresh encapsulation, so every record has its own key.
+- **Hybrid on purpose.** ML-KEM is young; X25519 is old but quantum-breakable. The
+  combined key is safe as long as *either* holds. Tests swap one KEM half between two
+  ciphertexts and check that decryption fails.
+- **Bound to its row.** The AEAD associated data is `(connection id, user id, provider)`,
+  length-prefixed, so a ciphertext copied onto another user's or provider's row won't
+  open. Tested with a simulated attacker who has database write access.
+- **Grant re-check.** Connector tools get credentials only through
+  `Store.credentials_for(agent, provider)`, which re-checks the grant itself before
+  decrypting.
+- **Rotation.** Set the new key as `KOVA_MASTER_KEY`, put the old one in
+  `KOVA_RETIRED_MASTER_KEYS`, run `kova keys rotate`, then drop the old key. Each blob
+  carries its key id, so mixed states keep working.
+- Blob: `0x01 | key id (8) | X25519 ephemeral key (32) | ML-KEM ciphertext (1088) | nonce (12) | ciphertext + tag` (~1.2 KB overhead per credential).
+- Provider refresh tokens never leave Kova; agents only ever see tool results.
+
+**Honest limits.** The master key lives in Kova's environment, so anyone who can read the
+running server's environment *and* its database can decrypt. Post-quantum crypto protects
+data that is stolen or recorded; it doesn't protect a fully compromised host. A KMS/HSM
+backend for the master key is on the roadmap.
 
 ## Repo layout
 
@@ -97,6 +126,7 @@ kova/
 │   ├── config.py          # Settings from KOVA_* env vars
 │   ├── db.py              # SQLAlchemy models + async engine
 │   ├── tokens.py          # mint / parse / hash agent tokens
+│   ├── vault.py           # post-quantum sealing (ML-KEM-768 + X25519, AES-256-GCM)
 │   ├── store.py           # users, agents, tokens, connections, grants, audit
 │   ├── auth.py            # MCP TokenVerifier → AgentPrincipal
 │   ├── access.py          # per-agent MCP middleware (list filter, call gate)
@@ -108,16 +138,19 @@ kova/
 │   └── cli.py             # `kova serve | user | agent | token | connection | grant`
 ├── tests/
 ├── docs/architecture.md
+├── deploy/Caddyfile        # HTTPS with X25519MLKEM768
 ├── Dockerfile, docker-compose.yml
 └── .github/workflows/ci.yml
 ```
 
 ## Roadmap
 
-1. **MCP server + per-agent tokens** ← *this change*. Bearer tokens, grants,
-   filtering, audit, CLI, Docker.
-2. **Vault.** Envelope encryption of connector credentials; Alembic migrations.
-3. **First connectors** (2–3, done well): Gmail, Slack, GitHub. Read-only
+1. **MCP server + per-agent tokens.** Bearer tokens, grants, filtering, audit,
+   CLI, Docker. *Done.*
+2. **Post-quantum vault.** Hybrid ML-KEM-768 + X25519 sealing of connector
+   credentials, key rotation, PQ TLS via Caddy. *Done.* Still to come: Alembic
+   migrations, KMS/HSM master-key backend.
+3. **First connectors** (2–3, done well; proposed: Gmail, Google Drive, Slack). Read-only
    tools first; write tools behind a separate per-grant "can write" toggle.
 4. **OAuth 2.1 authorization server** for Duet/Dots/Muse, with a consent
    screen that binds the client to an agent.

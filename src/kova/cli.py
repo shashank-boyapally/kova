@@ -11,6 +11,7 @@ from datetime import timedelta
 from kova.config import Settings
 from kova.db import Database
 from kova.store import Store, StoreError
+from kova.vault import VaultError, generate_master_key
 
 
 def _fmt(dt) -> str:
@@ -18,10 +19,12 @@ def _fmt(dt) -> str:
 
 
 async def _with_store(fn: Callable[[Store, argparse.Namespace], Awaitable[int]], args: argparse.Namespace) -> int:
-    db = Database(Settings().database_url)
+    settings = Settings()
+    db = Database(settings.database_url)
     try:
         await db.create_all()
-        return await fn(Store(db), args)
+        vault = settings.load_vault() if settings.has_master_key() else None
+        return await fn(Store(db, vault), args)
     finally:
         await db.dispose()
 
@@ -117,13 +120,28 @@ async def audit(store: Store, args) -> int:
     return 0
 
 
+async def keys_rotate(store: Store, args) -> int:
+    count = await store.rotate_credentials()
+    print(f"re-sealed {count} credential(s) with key {store._require_vault().key_id}")
+    print("once this succeeds everywhere, remove the old key from KOVA_RETIRED_MASTER_KEYS", file=sys.stderr)
+    return 0
+
+
+def keys_generate(args) -> int:
+    print("new master key (post-quantum hybrid ML-KEM-768 + X25519). Store it safely and back it up;", file=sys.stderr)
+    print("without it, stored connector logins cannot be recovered:", file=sys.stderr)
+    print(generate_master_key())
+    return 0
+
+
 def serve(args) -> int:
     import uvicorn
 
     from kova.app import create_app
 
     settings = Settings()
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, proxy_headers=True)
+    app = create_app(settings)
+    uvicorn.run(app, host=settings.host, port=settings.port, proxy_headers=True)
     return 0
 
 
@@ -185,6 +203,10 @@ def build_parser() -> argparse.ArgumentParser:
         c.add_argument("provider")
         c.set_defaults(run=fn)
 
+    keys = group("keys", "manage the master key that seals connector credentials")
+    keys.add_parser("generate", help="print a new master key").set_defaults(sync=keys_generate)
+    keys.add_parser("rotate", help="re-seal all credentials with the current master key").set_defaults(run=keys_rotate)
+
     c = sub.add_parser("audit", help="show recent audit events")
     c.add_argument("--user", required=True)
     c.add_argument("--limit", type=int, default=50)
@@ -194,11 +216,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if hasattr(args, "sync"):
-        return args.sync(args)
     try:
+        if hasattr(args, "sync"):
+            return args.sync(args)
         return asyncio.run(_with_store(args.run, args))
-    except StoreError as e:
+    except (StoreError, VaultError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

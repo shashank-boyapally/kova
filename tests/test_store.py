@@ -129,3 +129,74 @@ async def test_security_events_are_audited(store: Store):
     await store.revoke_token(minted.token_id)
     actions = [e.action for e in await store.list_audit(user.id)]
     assert actions == ["token.revoke", "grant.add", "token.issue"]
+
+
+# ── sealed credentials ──────────────────────────────────────────────────────
+
+
+async def _granted(store: Store):
+    user, agent = await _agent(store)
+    await store.add_connection(user.id, "gmail")
+    await store.set_credentials(user.id, "gmail", {"refresh_token": "r-123"})
+    await store.grant(agent.id, "gmail")
+    principal = await store.authenticate((await store.issue_token(agent.id)).plaintext)
+    return user, agent, principal
+
+
+async def test_credentials_are_sealed_at_rest(store: Store):
+    user, _, _ = await _granted(store)
+    [conn] = await store.list_connections(user.id)
+    assert conn.credentials is not None
+    assert b"r-123" not in conn.credentials
+    assert store.vault.sealed_key_id(conn.credentials) == store.vault.key_id
+
+
+async def test_granted_agent_can_open_credentials(store: Store):
+    _, _, principal = await _granted(store)
+    assert await store.credentials_for(principal, "gmail") == {"refresh_token": "r-123"}
+
+
+async def test_credentials_recheck_the_grant(store: Store):
+    _, agent, principal = await _granted(store)
+    await store.revoke_grant(agent.id, "gmail")
+    with pytest.raises(StoreError):
+        await store.credentials_for(principal, "gmail")
+
+
+async def test_ungranted_agent_cannot_open_credentials(store: Store):
+    user, _, _ = await _granted(store)
+    other = await store.create_agent(user.id, "Meta Muse")
+    principal = await store.authenticate((await store.issue_token(other.id)).plaintext)
+    with pytest.raises(StoreError):
+        await store.credentials_for(principal, "gmail")
+
+
+async def test_ciphertext_moved_to_another_row_does_not_open(store: Store):
+    from sqlalchemy import update
+
+    from kova.db import Connection
+
+    ada, _, _ = await _granted(store)
+    eve = await store.create_user("eve@example.com")
+    await store.add_connection(eve.id, "gmail")
+    eve_agent = await store.create_agent(eve.id, "Eve's agent")
+    await store.grant(eve_agent.id, "gmail")
+    eve_principal = await store.authenticate((await store.issue_token(eve_agent.id)).plaintext)
+    [ada_conn] = await store.list_connections(ada.id)
+    async with store.db.sessions() as s:  # simulate an attacker with database write access
+        await s.execute(update(Connection).where(Connection.user_id == eve.id).values(credentials=ada_conn.credentials))
+        await s.commit()
+    with pytest.raises(StoreError):
+        await store.credentials_for(eve_principal, "gmail")
+
+
+async def test_rotation_reseals_under_the_new_key(store: Store, master_key: str):
+    from kova.vault import Vault, generate_master_key
+
+    user, _, principal = await _granted(store)
+    new_key = generate_master_key()
+    store.vault = Vault(new_key, retired=[master_key])
+    assert await store.rotate_credentials() == 1
+    assert await store.rotate_credentials() == 0
+    store.vault = Vault(new_key)  # old key gone entirely
+    assert await store.credentials_for(principal, "gmail") == {"refresh_token": "r-123"}

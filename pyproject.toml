@@ -11,6 +11,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",
+    "cryptography>=46",
     "mcp>=2.3,<3",
     "pydantic-settings>=2",
     "sqlalchemy[asyncio]>=2",

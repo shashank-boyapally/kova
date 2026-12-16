@@ -3,9 +3,12 @@ services:
     build: .
     image: kova:latest
     ports:
-      - "127.0.0.1:8080:8080"   # put a TLS-terminating reverse proxy in front for anything non-local
+      - "127.0.0.1:8080:8080"
     environment:
       KOVA_PUBLIC_URL: ${KOVA_PUBLIC_URL:-http://localhost:8080}
+      # Seals connector logins (hybrid ML-KEM-768 + X25519). Kova refuses to start without it.
+      KOVA_MASTER_KEY: ${KOVA_MASTER_KEY:-}
+      KOVA_RETIRED_MASTER_KEYS: ${KOVA_RETIRED_MASTER_KEYS:-}
     volumes:
       - kova-data:/data
     restart: unless-stopped
@@ -14,5 +17,25 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
 
+  # Public HTTPS with post-quantum key exchange (X25519MLKEM768).
+  # Enable with: docker compose --profile tls up -d  (set KOVA_DOMAIN and KOVA_PUBLIC_URL=https://<domain>)
+  caddy:
+    image: caddy:2
+    profiles: [tls]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      KOVA_DOMAIN: ${KOVA_DOMAIN:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [kova]
+    restart: unless-stopped
+
 volumes:
   kova-data:
+  caddy-data:
+  caddy-config:

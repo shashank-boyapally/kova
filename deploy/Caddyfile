@@ -1,0 +1,15 @@
+# TLS in front of Kova. Caddy gets and renews certificates automatically, and its TLS
+# stack negotiates the hybrid post-quantum key exchange X25519MLKEM768 with clients that
+# support it, falling back to X25519 for those that don't.
+{$KOVA_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	reverse_proxy kova:8080 {
+		flush_interval -1 # stream MCP responses (SSE) without buffering
+	}
+}

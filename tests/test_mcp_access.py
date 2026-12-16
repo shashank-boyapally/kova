@@ -33,7 +33,7 @@ async def _tool_names(url: str, token: str) -> set[str]:
 async def test_each_agent_sees_only_its_granted_connectors(kova_server: RunningKova, store: Store):
     _, agents = await _setup(store)
     url = kova_server.mcp_url
-    assert await _tool_names(url, agents["Claude Duet"][1].plaintext) == {"kova_whoami", "alpha_read"}
+    assert await _tool_names(url, agents["Claude Duet"][1].plaintext) == {"kova_whoami", "alpha_read", "alpha_account"}
     assert await _tool_names(url, agents["Meta Muse"][1].plaintext) == {"kova_whoami", "beta_write"}
     assert await _tool_names(url, agents["OpenAI Dots"][1].plaintext) == {"kova_whoami"}
 
@@ -60,6 +60,22 @@ async def test_ungranted_tool_looks_exactly_like_a_missing_tool(kova_server: Run
     assert ("beta_write", "denied") in outcomes
 
 
+async def test_connector_tools_get_only_their_users_credentials(kova_server: RunningKova, store: Store):
+    ada, agents = await _setup(store)
+    await store.set_credentials(ada.id, "alpha", {"account": "ada@alpha", "refresh_token": "r1"})
+    eve = await store.create_user("eve@example.com")
+    await store.add_connection(eve.id, "alpha")
+    await store.set_credentials(eve.id, "alpha", {"account": "eve@alpha"})
+    eve_agent = await store.create_agent(eve.id, "Eve's Duet")
+    await store.grant(eve_agent.id, "alpha")
+    eve_token = await store.issue_token(eve_agent.id)
+
+    async with mcp_client(kova_server.mcp_url, agents["Claude Duet"][1].plaintext) as client:
+        assert (await client.call_tool("alpha_account", {})).content[0].text == "ada@alpha"
+    async with mcp_client(kova_server.mcp_url, eve_token.plaintext) as client:
+        assert (await client.call_tool("alpha_account", {})).content[0].text == "eve@alpha"
+
+
 async def test_whoami_reports_the_calling_agent(kova_server: RunningKova, store: Store):
     _, agents = await _setup(store)
     agent, token = agents["Meta Muse"]
@@ -74,7 +90,7 @@ async def test_grant_changes_apply_on_the_next_request(kova_server: RunningKova,
     async with mcp_client(kova_server.mcp_url, token.plaintext) as client:
         assert {t.name for t in (await client.list_tools()).tools} == {"kova_whoami"}
         await store.grant(agent.id, "alpha")
-        assert {t.name for t in (await client.list_tools()).tools} == {"kova_whoami", "alpha_read"}
+        assert {t.name for t in (await client.list_tools()).tools} == {"kova_whoami", "alpha_read", "alpha_account"}
         await store.revoke_grant(agent.id, "alpha")
         assert (await client.call_tool("alpha_read", {"item": "x"})).is_error
 

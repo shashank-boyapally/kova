@@ -19,6 +19,7 @@ from kova.config import Settings
 from kova.connectors import Connector, tool
 from kova.db import Database
 from kova.store import Store
+from kova.vault import Vault, generate_master_key
 
 
 class Alpha(Connector):
@@ -28,6 +29,10 @@ class Alpha(Connector):
     @tool(description="Read an alpha item.")
     async def read(self, item: str) -> str:
         return f"alpha:{item}"
+
+    @tool(description="Which alpha account am I using?")
+    async def account(self) -> str:
+        return (await self.credentials())["account"]
 
 
 class Beta(Connector):
@@ -44,11 +49,16 @@ def db_url(tmp_path: Path) -> str:
     return f"sqlite+aiosqlite:///{tmp_path / 'kova.db'}"
 
 
+@pytest.fixture(scope="session")
+def master_key() -> str:
+    return generate_master_key()
+
+
 @pytest.fixture
-async def store(db_url: str) -> AsyncIterator[Store]:
+async def store(db_url: str, master_key: str) -> AsyncIterator[Store]:
     db = Database(db_url)
     await db.create_all()
-    yield Store(db)
+    yield Store(db, Vault(master_key))
     await db.dispose()
 
 
@@ -68,11 +78,11 @@ class RunningKova:
 
 
 @pytest.fixture
-def kova_server(db_url: str) -> Iterator[RunningKova]:
+def kova_server(db_url: str, master_key: str) -> Iterator[RunningKova]:
     """A real Kova server over HTTP, in a background thread, with the Alpha and Beta connectors."""
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
-    settings = Settings(public_url=base, database_url=db_url, host="127.0.0.1", port=port)
+    settings = Settings(public_url=base, database_url=db_url, host="127.0.0.1", port=port, master_key=master_key)
     server = uvicorn.Server(
         uvicorn.Config(create_app(settings, connectors=[Alpha(), Beta()]), port=port, log_level="warning")
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from kova import tokens
 from kova.db import Agent, AgentToken, AuditEvent, Connection, Database, Grant, User, utcnow
+from kova.vault import Vault, VaultError, context
 
 PROVIDER_RE = re.compile(r"^[a-z][a-z0-9]{1,39}$")
 RESERVED_PROVIDERS = frozenset({"kova"})
@@ -38,9 +40,20 @@ def validate_provider(provider: str) -> str:
     return provider
 
 
+def _credentials_aad(conn: Connection) -> bytes:
+    # Binds the ciphertext to its row: copied onto another user's or provider's row it won't open.
+    return context("connection-credentials", conn.id, conn.user_id, conn.provider)
+
+
 class Store:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, vault: Vault | None = None) -> None:
         self.db = db
+        self.vault = vault
+
+    def _require_vault(self) -> Vault:
+        if self.vault is None:
+            raise StoreError("no master key configured")
+        return self.vault
 
     # ── users ────────────────────────────────────────────────────────────────
 
@@ -265,6 +278,68 @@ class Store:
                 )
             )
             return frozenset(rows)
+
+    # ── credentials (sealed by the vault) ────────────────────────────────────
+
+    async def set_credentials(self, user_id: str, provider: str, credentials: dict) -> None:
+        """Seal and store a user's provider credentials (e.g. OAuth tokens from the connect flow)."""
+        vault = self._require_vault()
+        async with self.db.sessions() as s:
+            conn = await s.scalar(
+                select(Connection).where(Connection.user_id == user_id, Connection.provider == provider)
+            )
+            if conn is None:
+                raise StoreError(f"{provider} is not connected")
+            conn.credentials = vault.seal(json.dumps(credentials).encode(), _credentials_aad(conn))
+            conn.credentials_updated_at = utcnow()
+            await s.commit()
+        await self.audit(user_id=user_id, action="credentials.set", target=provider, outcome="ok")
+
+    async def credentials_for(self, principal: AgentPrincipal, provider: str) -> dict:
+        """Open a provider's credentials on behalf of an agent, for a connector tool.
+
+        Re-checks the grant itself instead of trusting that the caller did: a bug in the
+        access middleware must not be enough to leak credentials.
+        """
+        vault = self._require_vault()
+        async with self.db.sessions() as s:
+            conn = await s.scalar(
+                select(Connection)
+                .join(Grant, Grant.connection_id == Connection.id)
+                .join(Agent, Agent.id == Grant.agent_id)
+                .where(
+                    Agent.id == principal.agent_id,
+                    Agent.user_id == principal.user_id,
+                    Agent.disabled_at.is_(None),
+                    Connection.user_id == Agent.user_id,
+                    Connection.provider == provider,
+                )
+            )
+        if conn is None:
+            await self.audit_principal(principal, action="credentials.open", target=provider, outcome="denied")
+            raise StoreError(f"{provider} is not available to this agent")
+        if conn.credentials is None:
+            raise StoreError(f"{provider} has no credentials yet; reconnect it in Kova")
+        try:
+            return json.loads(vault.open(conn.credentials, _credentials_aad(conn)))
+        except VaultError:
+            await self.audit_principal(principal, action="credentials.open", target=provider, outcome="error")
+            raise StoreError(f"{provider} credentials could not be opened") from None
+
+    async def rotate_credentials(self) -> int:
+        """Re-seal every credential not sealed with the current master key. Returns how many."""
+        vault = self._require_vault()
+        count = 0
+        async with self.db.sessions() as s:
+            for conn in await s.scalars(select(Connection).where(Connection.credentials.is_not(None))):
+                if vault.sealed_key_id(conn.credentials) == vault.key_id:
+                    continue
+                aad = _credentials_aad(conn)
+                conn.credentials = vault.seal(vault.open(conn.credentials, aad), aad)
+                count += 1
+            await s.commit()
+        await self.audit(action="keys.rotate", target=f"{count} credentials", outcome="ok")
+        return count
 
     # ── audit ────────────────────────────────────────────────────────────────
 
